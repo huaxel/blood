@@ -512,7 +512,14 @@ pub fn emit_crypto_aes_ctr_xor(mut out: str, mut fe: FnEmitter, c: FnCtx, m: Bir
     invalidate_union_caps(mut out, fe, dst)
     let (dp, dlen) = slice_slot_parts(mut out, mut fe, c, m, mut memo, dst)?
     let n = fresh_tmp(mut fe)
-    emit_ir3(mut out, fe, "  %ac_rkp_~n = extractvalue { ptr, i64 } ~0, 0\n  %ac_rkl_~n = extractvalue { ptr, i64 } ~0, 1\n  %ac_ivp_~n = extractvalue { ptr, i64 } ~1, 0\n  %ac_ivl_~n = extractvalue { ptr, i64 } ~1, 1\n  %ac_sp_~n = extractvalue { ptr, i64 } ~2, 0\n  %ac_sl_~n = extractvalue { ptr, i64 } ~2, 1\n", n, reg_ssa(fe, rk), reg_ssa(fe, iv_ctr), reg_ssa(fe, src))
+    let pptr = slice_ptr_ty(fe.target)
+    let spty = pair_ty(pptr)
+    if pptr == "ptr" {
+        emit_ir3(mut out, fe, "  %ac_rkp_~n = extractvalue ${spty} ~0, 0\n  %ac_ivp_~n = extractvalue ${spty} ~1, 0\n  %ac_sp_~n = extractvalue ${spty} ~2, 0\n", n, reg_ssa(fe, rk), reg_ssa(fe, iv_ctr), reg_ssa(fe, src))
+    } else {
+        emit_ir3(mut out, fe, "  %ac_rkp0_~n = extractvalue ${spty} ~0, 0\n  %ac_rkp_~n = addrspacecast ${pptr} %ac_rkp0_~n to ptr\n  %ac_ivp0_~n = extractvalue ${spty} ~1, 0\n  %ac_ivp_~n = addrspacecast ${pptr} %ac_ivp0_~n to ptr\n  %ac_sp0_~n = extractvalue ${spty} ~2, 0\n  %ac_sp_~n = addrspacecast ${pptr} %ac_sp0_~n to ptr\n", n, reg_ssa(fe, rk), reg_ssa(fe, iv_ctr), reg_ssa(fe, src))
+    }
+    emit_ir3(mut out, fe, "  %ac_rkl_~n = extractvalue ${spty} ~0, 1\n  %ac_ivl_~n = extractvalue ${spty} ~1, 1\n  %ac_sl_~n = extractvalue ${spty} ~2, 1\n", n, reg_ssa(fe, rk), reg_ssa(fe, iv_ctr), reg_ssa(fe, src))
     emit_ir0(mut out, fe, "  %ac_r10_~n = icmp eq i64 %ac_rkl_~n, 176\n  %ac_r12_~n = icmp eq i64 %ac_rkl_~n, 208\n  %ac_r14_~n = icmp eq i64 %ac_rkl_~n, 240\n  %ac_r01_~n = or i1 %ac_r10_~n, %ac_r12_~n\n  %ac_rok_~n = or i1 %ac_r01_~n, %ac_r14_~n\n  %ac_rb_~n = xor i1 %ac_rok_~n, true\n", n)
     if !bounds_trap_free(bounds, fe.bounds) {
         emit_ir1(mut out, fe, "  %ac_ib_~n = icmp ult i64 %ac_ivl_~n, 16\n  %ac_db_~n = icmp ult i64 ~0, %ac_sl_~n\n  %ac_b0_~n = or i1 %ac_rb_~n, %ac_ib_~n\n  %ac_bad_~n = or i1 %ac_b0_~n, %ac_db_~n\n", n, dlen)
@@ -571,7 +578,14 @@ pub fn emit_crypto_ghash_blocks(mut out: str, mut fe: FnEmitter, c: FnCtx, m: Bi
     invalidate_union_caps(mut out, fe, tag)
     let (tp, tlen) = slice_slot_parts(mut out, mut fe, c, m, mut memo, tag)?
     let n = fresh_tmp(mut fe)
-    emit_ir2(mut out, fe, "  %gh_hp_~n = extractvalue { ptr, i64 } ~0, 0\n  %gh_hl_~n = extractvalue { ptr, i64 } ~0, 1\n  %gh_bp_~n = extractvalue { ptr, i64 } ~1, 0\n  %gh_bl_~n = extractvalue { ptr, i64 } ~1, 1\n  %gh_nb_~n = lshr i64 %gh_bl_~n, 4\n", n, reg_ssa(fe, h), reg_ssa(fe, blocks))
+    let pptr = slice_ptr_ty(fe.target)
+    let spty = pair_ty(pptr)
+    if pptr == "ptr" {
+        emit_ir2(mut out, fe, "  %gh_hp_~n = extractvalue ${spty} ~0, 0\n  %gh_bp_~n = extractvalue ${spty} ~1, 0\n", n, reg_ssa(fe, h), reg_ssa(fe, blocks))
+    } else {
+        emit_ir2(mut out, fe, "  %gh_hp0_~n = extractvalue ${spty} ~0, 0\n  %gh_hp_~n = addrspacecast ${pptr} %gh_hp0_~n to ptr\n  %gh_bp0_~n = extractvalue ${spty} ~1, 0\n  %gh_bp_~n = addrspacecast ${pptr} %gh_bp0_~n to ptr\n", n, reg_ssa(fe, h), reg_ssa(fe, blocks))
+    }
+    emit_ir2(mut out, fe, "  %gh_hl_~n = extractvalue ${spty} ~0, 1\n  %gh_bl_~n = extractvalue ${spty} ~1, 1\n  %gh_nb_~n = lshr i64 %gh_bl_~n, 4\n", n, reg_ssa(fe, h), reg_ssa(fe, blocks))
     if !bounds_trap_free(bounds, fe.bounds) {
         emit_ir1(mut out, fe, "  %gh_tb_~n = icmp ult i64 ~0, 16\n  %gh_hb_~n = icmp ult i64 %gh_hl_~n, 16\n  %gh_bad_~n = or i1 %gh_tb_~n, %gh_hb_~n\n", n, tlen)
         trap_guard(mut out, mut fe, TrapGuard { cond: "%gh_bad_$n", bad: "gh_trap_$n", ok: "gh_ok_$n" }, "bounds_check")

@@ -594,28 +594,68 @@ priv fn emit_b32_len_load(mut out: str, fe: FnEmitter, spec: B32LenLoadSpec, ran
     }
 }
 
-priv fn emit_slice_len_load(mut out: str, fe: FnEmitter, m: BirModule, mut memo: AbiMemo, gep_dst: str, dst: str, base_ptr: str, ty: u32) {
+priv fn emit_slice_len_load(mut out: str, fe: FnEmitter, m: BirModule, mut memo: AbiMemo, gep_dst: str, dst: str, base_ptr: str, ty: u32, ptr_ty: str = "ptr") {
     if fe.ptr_width is PtrWidth.B32 {
-        emit_b32_len_load(mut out, fe, B32LenLoadSpec { gep_dst, dst, agg_ty: "{ ptr, i64 }", base_ptr }, b32_len_range_for(m, mut memo, ty))
+        emit_b32_len_load(mut out, fe, B32LenLoadSpec { gep_dst, dst, agg_ty: pair_ty(ptr_ty), base_ptr }, b32_len_range_for(m, mut memo, ty))
     } else {
-        emit_ir3(mut out, fe, "  ~0 = getelementptr inbounds { ptr, i64 }, ptr ~1, i64 0, i32 1\n  ~2 = load i64, ptr ~0, align 8\n", 0, gep_dst, base_ptr, dst)
+        emit_ir4(mut out, fe, "  ~0 = getelementptr inbounds { ~3, i64 }, ptr ~1, i64 0, i32 1\n  ~2 = load i64, ptr ~0, align 8\n", 0, gep_dst, base_ptr, dst, ptr_ty)
     }
 }
 
-priv fn emit_slice_pair_load(mut out: str, fe: FnEmitter, m: BirModule, mut memo: AbiMemo, prefix: str, agg: str, n: u64, base_ptr: str, ty: u32) {
+priv fn emit_slice_pair_load(mut out: str, fe: FnEmitter, m: BirModule, mut memo: AbiMemo, prefix: str, agg: str, n: u64, base_ptr: str, ty: u32, ptr_ty: str = "ptr") {
     if fe.ptr_width is PtrWidth.B32 {
-        emit_ir2(mut out, fe, "  %~0p_~n = load ptr, ptr ~1, align 4\n", n, prefix, base_ptr)
-        emit_slice_len_load(mut out, fe, m, mut memo, "%${prefix}lp_$n", "%${prefix}l_$n", base_ptr, ty)
+        emit_ir2(mut out, fe, "  %~0p_~n = load ${ptr_ty}, ptr ~1, align 4\n", n, prefix, base_ptr)
+        emit_slice_len_load(mut out, fe, m, mut memo, "%${prefix}lp_$n", "%${prefix}l_$n", base_ptr, ty, ptr_ty)
     } else {
-        emit_ir3(mut out, fe, "  %~0_~n = load { ptr, i64 }, ptr ~2, align 8\n  %~1p_~n = extractvalue { ptr, i64 } %~0_~n, 0\n  %~1l_~n = extractvalue { ptr, i64 } %~0_~n, 1\n", n, agg, prefix, base_ptr)
+        emit_ir4(mut out, fe, "  %~0_~n = load { ~3, i64 }, ptr ~2, align 8\n  %~1p_~n = extractvalue { ~3, i64 } %~0_~n, 0\n  %~1l_~n = extractvalue { ~3, i64 } %~0_~n, 1\n", n, agg, prefix, base_ptr, ptr_ty)
     }
 }
 
 /// Name the element pointer and its optional narrow index after the place projection.
-priv fn emit_index_gep(mut out: str, fe: FnEmitter, tag: str, n: u64, elem_llvm: str, base: str, idx: str) -> str {
+priv fn emit_index_gep(mut out: str, fe: FnEmitter, tag: str, elem_llvm: str, base: str, n: u64, idx: str, ptr_ty: str = "ptr") -> str {
     let dst = "%gep_${tag}_$n"
-    emit_unsigned_gep(mut out, fe, dst, "%gepi_${tag}_$n", elem_llvm, base, idx)
+    emit_unsigned_gep(mut out, fe, dst, "%gepi_${tag}_$n", elem_llvm, base, idx, ptr_ty)
     dst
+}
+
+/// Emit a slice element GEP into target-wrapped storage: Vulkan logical SPIR-V indexes a
+/// fixed-array-wrapped buffer pointer with a zero-leading access chain; other targets index
+/// the element type directly.
+pub fn emit_slice_elem_gep(mut out: str, dst: str, idx32: str, fe: FnEmitter, elem_llvm: str, base: str, idx: str) {
+    if target_is_spirv(fe.target) {
+        out.push("  "); out.push(dst); out.push(" = getelementptr inbounds ["); out.push_u64(SPIRV_SLICE_ARRAY_LEN); out.push(" x "); out.push(elem_llvm); out.push("], ptr addrspace(11) "); out.push(base); out.push(", i64 0, i64 "); out.push(idx); push_inst_end(mut out, fe)
+    } else {
+        emit_unsigned_gep(mut out, fe, dst, idx32, elem_llvm, base, idx, slice_ptr_ty(fe.target))
+    }
+}
+
+priv fn emit_slice_index_gep(mut out: str, fe: FnEmitter, tag: str, n: u64, elem_llvm: str, base: str, idx: str) -> str {
+    let dst = "%gep_${tag}_$n"
+    emit_slice_elem_gep(mut out, dst, "%gepi_${tag}_$n", fe, elem_llvm, base, idx)
+    dst
+}
+
+/// The LLVM pointer spelling of `place`: a slice element lives in the target's slice address space.
+pub fn place_ptr_ty(fe: FnEmitter, c: FnCtx, m: BirModule, place: BirPlace) -> str {
+    let ty = c.f.slots[place.root.to_u64()].ty
+    let ptr_ty = "ptr"
+    for pr in place.projections {
+        match pr {
+            BirProj.Field { field_ty, .. } | BirProj.Variant { field_ty, .. } | BirProj.UnionField { field_ty, .. } => {
+                ty = field_ty
+                ptr_ty = "ptr"
+            }
+            BirProj.Index { elem_ty, .. } => {
+                if m.types[ty.to_u64()] is BirTypeNode.Slice { .. } { ptr_ty = slice_ptr_ty(fe.target) } else { ptr_ty = "ptr" }
+                ty = elem_ty
+            }
+            BirProj.Deref { elem_ty, .. } => {
+                if m.types[ty.to_u64()] is BirTypeNode.Slice { .. } { ptr_ty = slice_ptr_ty(fe.target) } else { ptr_ty = "ptr" }
+                ty = elem_ty
+            }
+        }
+    }
+    ptr_ty
 }
 
 pub fn place_ptr(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, place: BirPlace) -> (str, u32) fails { BodyGap } {
@@ -815,7 +855,7 @@ priv fn walk_storage(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mu
             let n = fresh_tmp(mut fe)
             first = step
             ty = elem_ty
-            emit_index_gep(mut out, fe, "s", n, mem_ty(m, mut memo, elem_ty), base, idx)
+            emit_slice_index_gep(mut out, fe, "s", n, mem_ty(m, mut memo, elem_ty), base, idx)
         }
     }
     for i in first..place.projections.len() {
@@ -907,10 +947,10 @@ priv fn walk_storage(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mu
                     }
                     BirTypeNode.Slice { elem: _ } => {
                         if !(bounds is Bounds.Proved) {
-                            emit_slice_pair_load(mut out, fe, m, mut memo.abi, "sl", "slv", n, ptr, ty)
+                            emit_slice_pair_load(mut out, fe, m, mut memo.abi, "sl", "slv", n, ptr, ty, slice_ptr_ty(fe.target))
                             bounds_branch(mut out, mut fe, idx, ir_id("%sll_", n))
-                        } else { emit_ir1(mut out, fe, "  %slp_~n = load ptr, ptr ~0, align ~p\n", n, ptr) }
-                        ptr = emit_index_gep(mut out, fe, "s", n, mem_ty(m, mut memo, elem_ty), ir_id("%slp_", n), idx)
+                        } else { emit_ir2(mut out, fe, "  %slp_~n = load ~1, ptr ~0, align ~p\n", n, ptr, slice_ptr_ty(fe.target)) }
+                        ptr = emit_slice_index_gep(mut out, fe, "s", n, mem_ty(m, mut memo, elem_ty), ir_id("%slp_", n), idx)
                     }
                     BirTypeNode.Buf { elem: _ } => {
                         let need_cow = mutable && !buf_is_non_static_at(fe, c, place, i)
@@ -936,7 +976,7 @@ priv fn walk_storage(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mu
                             let (sym, site): (str, str) = buf_cow_at(mut fe, c, m, mut memo, ty)?
                             hdr = buf_static_guard(mut out, mut fe, "bf", n, ptr, hdr, len, cap, sym, site, ir_id("bf_pre_", n), ir_id("bf_wr_", n), true)
                         }
-                        ptr = emit_index_gep(mut out, fe, "b", n, mem_ty(m, mut memo, elem_ty), hdr, idx)
+                        ptr = emit_index_gep(mut out, fe, "b", mem_ty(m, mut memo, elem_ty), hdr, n, idx)
                     }
                     _ => fail BodyGap { reason: "not indexable" }
                 }
@@ -967,7 +1007,7 @@ pub fn slice_slot_parts(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule,
     } else {
         let (sptr, pty): (str, u32) = place_ptr(mut out, mut fe, c, m, mut memo, place)?
         let n = fresh_tmp(mut fe)
-        emit_slice_pair_load(mut out, fe, m, mut memo.abi, "csl", "csl", n, sptr, pty)
+        emit_slice_pair_load(mut out, fe, m, mut memo.abi, "csl", "csl", n, sptr, pty, slice_ptr_ty(fe.target))
         (ir_id("%cslp_", n), ir_id("%csll_", n))
     }
 }
@@ -1294,7 +1334,7 @@ pub fn push_take_slot(mut out: str, fe: FnEmitter, c: FnCtx, m: BirModule, mut m
         let dty = body_reg_ty(c, dst).to_u64()
         if dty >= m.types.len() { fail BodyGap { reason: "take slot type out of range" } }
         if m.types[dty] is BirTypeNode.Str { fail BodyGap { reason: "moved str view parameter" } }
-        emit_ir3(mut out, fe, "  %tksl_~n = insertvalue { ptr, i64 } poison, ptr ~0, 0\n  ~1 = insertvalue { ptr, i64 } %tksl_~n, i64 ~2, 1\n", dst.to_u64(), ptr, reg_ssa(fe, dst), len)
+        emit_ir4(mut out, fe, "  %tksl_~n = insertvalue { ~3, i64 } poison, ~3 ~0, 0\n  ~1 = insertvalue { ~3, i64 } %tksl_~n, i64 ~2, 1\n", dst.to_u64(), ptr, reg_ssa(fe, dst), len, slice_ptr_ty(fe.target))
         return
     }
     let ptr = slot_ptr(fe, slot)?
@@ -1460,7 +1500,7 @@ pub fn push_place_load(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
             if retain { glue_retain(mut out, mut fe, c, m, mut memo, body_reg_ty(c, dst), reg_cell(fe, dst))? }
         } else {
             let n = fresh_tmp(mut fe)
-            emit_ir3(mut out, fe, "  %lsl0_~n = insertvalue { ptr, i64 } poison, ptr ~0, 0\n  ~1 = insertvalue { ptr, i64 } %lsl0_~n, i64 ~2, 1\n", n, ptr, reg_ssa(fe, dst), len)
+            emit_ir4(mut out, fe, "  %lsl0_~n = insertvalue { ~3, i64 } poison, ~3 ~0, 0\n  ~1 = insertvalue { ~3, i64 } %lsl0_~n, i64 ~2, 1\n", n, ptr, reg_ssa(fe, dst), len, slice_ptr_ty(fe.target))
         }
     } else {
         let (ptr, _, compact) = walk_storage(mut out, mut fe, c, m, mut memo, place, false)?
@@ -1480,8 +1520,8 @@ pub fn push_place_load(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
             else if !retain { rehome_borrowed_strs(mut out, mut fe, c, m, mut memo, dst, ptr)? }
         } else if dst_is_str && staged_const_read_only_place(c, fe, m, place) {
             emit_staged_const_str_load(mut out, mut fe, m, mut memo, dst, ptr, body_reg_ty(c, dst))
-        } else if retain { retained_load(mut out, mut fe, c, m, mut memo, dst, ptr)? }
-        else { push_load(mut out, fe, c, m, mut memo, dst, ptr)?; rehome_borrowed_strs(mut out, mut fe, c, m, mut memo, dst, ptr)? }
+        } else if retain { retained_load(mut out, mut fe, c, m, mut memo, dst, ptr, place_ptr_ty(fe, c, m, place))? }
+        else { push_load(mut out, fe, c, m, mut memo, dst, ptr, place_ptr_ty(fe, c, m, place))?; rehome_borrowed_strs(mut out, mut fe, c, m, mut memo, dst, ptr)? }
     }
 }
 

@@ -198,15 +198,16 @@ priv fn load_closure_env(mut out: str, mut fe: FnEmitter, cell: str) -> str {
     ufzev
 }
 
-priv fn load_slice_pair(mut out: str, mut fe: FnEmitter, cell: str) -> (str, str) {
+priv fn load_slice_pair(mut out: str, mut fe: FnEmitter, cell: str, ptr_ty: str = "ptr") -> (str, str) {
     let k = fresh_tmp(mut fe)
     let pal = ptr_bytes(fe.ptr_width)
     let idx_ty = ptr_idx_ty(fe.ptr_width)
     let ufzsp = ir_id("%ufzsp_", k)
     let ufzslp = ir_id("%ufzslp_", k)
     let ufzsl = ir_id("%ufzsl_", k)
-    push_ir_load(mut out, fe, ufzsp, "ptr", cell, pal)
-    inst_ir3(mut out, fe, "  ~0 = getelementptr inbounds { ptr, i64 }, ptr ~1, ~2 0, i32 1", ufzslp, cell, idx_ty)
+    push_ir_load(mut out, fe, ufzsp, ptr_ty, cell, pal)
+    let spty = pair_ty(ptr_ty)
+    inst_ir3(mut out, fe, "  ~0 = getelementptr inbounds ${spty}, ptr ~1, ~2 0, i32 1", ufzslp, cell, idx_ty)
     push_ir_load(mut out, fe, ufzsl, "i64", ufzslp, 8)
     (ufzsp, ufzsl)
 }
@@ -290,7 +291,7 @@ pub fn record_stack_fn_union_cap(mut out: str, mut fe: FnEmitter, dst: u32, cap_
         } else {
             let (sp, sl): (str, str) = match direct_slice {
                 .Some(pair) => pair.clone()
-                Option.None => load_slice_pair(mut out, mut fe, cell)
+                Option.None => load_slice_pair(mut out, mut fe, cell, slice_ptr_ty(fe.target))
             }
             push_ir_store(mut out, fe, "ptr", sp, fe.union_fn_caps[i].ptr_slot, pal)
             push_ir_store(mut out, fe, "i64", sl, fe.union_fn_caps[i].len_slot, 8)
@@ -645,7 +646,7 @@ pub fn queue_capture_arg_union_freezes(mut out: str, mut fe: FnEmitter, c: FnCtx
                 if (is_u_slice || targets_u_slice) && writable_slice_elem(m, place_type(c.f, place)) is Option.Some(elem) && !interior_mut(m, mut memo, elem) {
                     let (sp, sl): (str, str) = match direct_slice {
                         .Some(pair) => pair.clone()
-                        Option.None => load_slice_pair(mut out, mut fe, cell)
+                        Option.None => load_slice_pair(mut out, mut fe, cell, slice_ptr_ty(fe.target))
                     }
                     queued_slice = queue_slice_freeze(m, mut memo, sp, sl, elem, mut post_freezes)
                 } else if place_has_union_field(place) || targets_u_slice {
@@ -671,13 +672,14 @@ pub fn queue_capture_arg_union_freezes(mut out: str, mut fe: FnEmitter, c: FnCtx
                 if writable_slice_elem(m, rt) is Option.Some(elem) && !interior_mut(m, mut memo, elem) {
                     let (sp, sl): (str, str) = match direct_slice {
                         .Some(pair) => pair.clone()
-                        Option.None => if cell.len() > 0 { load_slice_pair(mut out, mut fe, cell) } else {
+                        Option.None => if cell.len() > 0 { load_slice_pair(mut out, mut fe, cell, slice_ptr_ty(fe.target)) } else {
                             let sv = reg_ssa(fe, reg)
                             let k = fresh_tmp(mut fe)
                             let pfsp = ir_id("%pfsp_", k)
                             let pfsl = ir_id("%pfsl_", k)
-                            inst_ir2(mut out, fe, "  ~0 = extractvalue { ptr, i64 } ~1, 0", pfsp, sv)
-                            inst_ir2(mut out, fe, "  ~0 = extractvalue { ptr, i64 } ~1, 1", pfsl, sv)
+                            let spty = pair_ty(slice_ptr_ty(fe.target))
+                            inst_ir2(mut out, fe, "  ~0 = extractvalue ${spty} ~1, 0", pfsp, sv)
+                            inst_ir2(mut out, fe, "  ~0 = extractvalue ${spty} ~1, 1", pfsl, sv)
                             (pfsp, pfsl)
                         }
                     }

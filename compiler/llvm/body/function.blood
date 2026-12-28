@@ -197,7 +197,7 @@ pub fn prepare_function(mut e: Emit, mut run: FnEmit, m: BirModule) -> IrFnDef f
     }
     let decl_attrs: str = if steps is StepCount.Off { run.decl_attrs.clone() } else { "" }
     let allow_noalias_decl = effect_allows_noalias_decl(mem, decl_attrs)
-    let head = IrFnDef { cold: f.cold, decl_attrs, ..ir_fn_head(c.abi, llvm_sret_ty(m, mut e.memo, c.abi.ret), fn_sym, run.linkage, "${attrs}${mem}", dbg) }
+    let head = IrFnDef { cold: f.cold, decl_attrs, ..ir_fn_head(c.abi, llvm_sret_ty(m, mut e.memo, c.abi.ret), fn_sym, run.linkage, "${attrs}${mem}", dbg, slice_ptr_ty(c.target)) }
     let dbg0: u64 = if e.md.debug { debug_location(mut e.md, sp, 0) } else { 0 }
     let strip_blame = e.md.mode is LocateMode.Strip
     let traps = trap_table()
@@ -1234,7 +1234,7 @@ priv fn tre_classify_params(m: BirModule, mut abi: AbiMemo, c: FnCtx, ops: Vec<B
                             updates.push(TreParamUpdate {
                                 param_idx: i,
                                 slot_id: sid,
-                                kind: TreParamKind.ScalarVal { target_ptr: name.clone(), llvm_ty: llvm_value_ty(av), align: sa.align },
+                                kind: TreParamKind.ScalarVal { target_ptr: name.clone(), llvm_ty: llvm_value_ty(av, slice_ptr_ty(c.target)), align: sa.align },
                                 arg: TreArgSrc.Reg { reg },
                             })
                             continue

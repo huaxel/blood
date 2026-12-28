@@ -108,7 +108,7 @@ test "Thread.spawn task-packet layout packs u64, Closure, and Fn by value and ze
         let memo = emit_memo(m)
         begin_tracking(mut memo, target)
         let abi = for_function(m, mut memo.abi, wrapper)
-        let layout = plan_task_packet_layout(m, mut memo.abi, wrapper, abi, 2u64)?
+        let layout = plan_task_packet_layout(m, mut memo.abi, target, wrapper, abi, 2u64)?
         assert layout.pay_size == 24u64 && layout.align == 8u64 && layout.caps.len() == 2u64
         assert layout.caps[0].at == 0u64 && layout.caps[0].size == 8u64
         assert layout.caps[0].kind is .Scalar { align: 8u64, .. }
@@ -123,7 +123,7 @@ test "Thread.spawn task-packet layout packs u64, Closure, and Fn by value and ze
 
         // Capture-free `fn` (BirTypeNode.Fn) is non-owning (owns_buf == false), so both backends pack it by value.
         let fn_abi = for_function(m, mut memo.abi, fn_wrapper)
-        let fn_layout = plan_task_packet_layout(m, mut memo.abi, fn_wrapper, fn_abi, 1u64)?
+        let fn_layout = plan_task_packet_layout(m, mut memo.abi, target, fn_wrapper, fn_abi, 1u64)?
         assert fn_layout.caps.len() == 1u64 && fn_layout.caps[0].kind is .Plain { size: 16u64, align: 8u64, pkt_align: 8u64 }
         let (fn_sz, fn_al, fn_ptr) = native_capture(m, mut memo.abi, fn_wrapper.params[0], fn_abi.params[0], true)?
         assert fn_sz == 16u64 && fn_al == 8u64 && !fn_ptr

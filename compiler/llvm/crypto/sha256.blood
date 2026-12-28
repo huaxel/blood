@@ -171,6 +171,8 @@ priv fn sha256_plan(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> 
         LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => {
             if isa is .WasmSimd128 && crypto.wasm_simd128 { ("@__blood_sha256_wasm_v128", .WasmV128) } else { ("@__blood_sha256_scalar", .Scalar) }
         }
+        LlvmTarget.AmdgcnAmdhsa => ("@__blood_sha256_scalar", .Scalar)
+        LlvmTarget.Spirv64Vulkan => ("@__blood_sha256_scalar", .Scalar)
     }
 }
 
@@ -185,7 +187,14 @@ pub fn emit_crypto_sha256_blocks(mut out: str, mut fe: FnEmitter, c: FnCtx, m: B
     }
     let br = reg_ssa(fe, blocks)
     let (callee, _) = sha256_plan(c.target, c.simd_isa, c.target_attrs)
-    emit_ir1(mut out, fe, "  %sh_bp_~n = extractvalue { ptr, i64 } ~0, 0\n  %sh_bl_~n = extractvalue { ptr, i64 } ~0, 1\n  %sh_nb_~n = lshr i64 %sh_bl_~n, 6\n  %sh_go_~n = icmp ne i64 %sh_nb_~n, 0\n  br i1 %sh_go_~n, label %sh_run_~n, label %sh_done_~n\nsh_run_~:", n, br)
+    let pptr = slice_ptr_ty(fe.target)
+    let spty = pair_ty(pptr)
+    if pptr == "ptr" {
+        emit_ir1(mut out, fe, "  %sh_bp_~n = extractvalue ${spty} ~0, 0\n", n, br)
+    } else {
+        emit_ir1(mut out, fe, "  %sh_bp0_~n = extractvalue ${spty} ~0, 0\n  %sh_bp_~n = addrspacecast ${pptr} %sh_bp0_~n to ptr\n", n, br)
+    }
+    emit_ir1(mut out, fe, "  %sh_bl_~n = extractvalue ${spty} ~0, 1\n  %sh_nb_~n = lshr i64 %sh_bl_~n, 6\n  %sh_go_~n = icmp ne i64 %sh_nb_~n, 0\n  br i1 %sh_go_~n, label %sh_run_~n, label %sh_done_~n\nsh_run_~:", n, br)
     if fe.monotonic_contracts && !(fe.steps is StepCount.Off) {
         emit_ir0(mut out, fe, "  %sh_cost_~n = shl i64 %sh_nb_~n, 6\n  call fastcc void @__blood_step_n(i64 %sh_cost_~n)\n", n)
     }

@@ -29,7 +29,7 @@ priv fn push_box_store_param(
     let an = "%arg_${param_idx}"
     match pabi {
         ParamAbi.Scalar { value: av } => {
-            let lty = llvm_value_ty(av)
+            let lty = llvm_value_ty(av, slice_ptr_ty(fe.target))
             if lty == "i1" {
                 let n = fresh_tmp(mut fe)
                 inst_ir2(mut out, fe, "  %bx_zb_~0 = zext i1 ~1 to i8", ir_id("", n), an)
@@ -65,9 +65,10 @@ priv fn push_box_store_param(
         }
         ParamAbi.UnpackedSlice { .. } => {
             let n = fresh_tmp(mut fe)
-            out.push("  %bx_us0_"); out.push_u64(n); out.push(" = insertvalue { ptr, i64 } poison, ptr %arg_"); out.push_u64(param_idx); out.push("_ptr, 0"); push_inst_end(mut out, fe)
-            out.push("  %bx_us1_"); out.push_u64(n); out.push(" = insertvalue { ptr, i64 } %bx_us0_"); out.push_u64(n); out.push(", i64 %arg_"); out.push_u64(param_idx); out.push("_len, 1"); push_inst_end(mut out, fe)
-            out.push("  store { ptr, i64 } %bx_us1_"); out.push_u64(n); out.push(", ptr "); out.push(dst_ptr); out.push(", align "); out.push_u64(eal); push_inst_end(mut out, fe)
+            let spty = pair_ty(slice_param_ptr_ty(pabi, slice_ptr_ty(fe.target)))
+            out.push("  %bx_us0_"); out.push_u64(n); out.push(" = insertvalue "); out.push(spty); out.push(" poison, "); out.push(slice_param_ptr_ty(pabi, slice_ptr_ty(fe.target))); out.push(" %arg_"); out.push_u64(param_idx); out.push("_ptr, 0"); push_inst_end(mut out, fe)
+            out.push("  %bx_us1_"); out.push_u64(n); out.push(" = insertvalue "); out.push(spty); out.push(" %bx_us0_"); out.push_u64(n); out.push(", i64 %arg_"); out.push_u64(param_idx); out.push("_len, 1"); push_inst_end(mut out, fe)
+            out.push("  store "); out.push(spty); out.push(" %bx_us1_"); out.push_u64(n); out.push(", ptr "); out.push(dst_ptr); out.push(", align "); out.push_u64(eal); push_inst_end(mut out, fe)
         }
     }
 }
@@ -163,7 +164,7 @@ priv fn push_box_read_return(
                 inst_push(mut out, fe, "  ret i8 0")
                 return
             }
-            let lty = llvm_value_ty(av)
+            let lty = llvm_value_ty(av, slice_ptr_ty(fe.target))
             if esa.size == 0u64 {
                 push_box_finish_move(mut out, mut fe, m, memo, esa, ity, pal, raw_reg, kind)?
                 out.push("  ret "); out.push(lty); out.push(" zeroinitializer"); push_inst_end(mut out, fe)
@@ -207,7 +208,7 @@ pub fn emit_std_box_primitive(mut e: Emit, mut run: FnEmit, m: BirModule, prim: 
     let attrs: str = if f.cold { "" } else if f.inline_never || f.target_features != 0u16 { "noinline " } else { "alwaysinline " }
     let mem: str = fn_effect_attrs(m, mut e.memo, f, c.abi, c.ownership, e.bounds, run.steps, run.linkage)
     let decl_attrs: str = if run.steps is StepCount.Off { run.decl_attrs.clone() } else { "" }
-    let head = IrFnDef { cold: f.cold, decl_attrs, ..ir_fn_head(c.abi, llvm_sret_ty(m, mut e.memo, c.abi.ret), fn_sym, run.linkage, "${attrs}${mem}", dbg) }
+    let head = IrFnDef { cold: f.cold, decl_attrs, ..ir_fn_head(c.abi, llvm_sret_ty(m, mut e.memo, c.abi.ret), fn_sym, run.linkage, "${attrs}${mem}", dbg, slice_ptr_ty(c.target)) }
     let dbg0: u64 = if e.md.debug { debug_location(mut e.md, sp, 0) } else { 0 }
     let strip_blame = e.md.mode is LocateMode.Strip
     let traps = trap_table()
@@ -282,9 +283,18 @@ pub fn emit_std_box_primitive(mut e: Emit, mut run: FnEmit, m: BirModule, prim: 
             }
             inst_push(mut e.out, fe, "  %bx_len = xor i64 %bx_tk64, 1")
             e.out.push("  %bx_ptr = inttoptr "); e.out.push(ity); e.out.push(" %bx_cln to ptr"); push_inst_end(mut e.out, fe)
-            inst_push(mut e.out, fe, "  %bx_s0 = insertvalue { ptr, i64 } poison, ptr %bx_ptr, 0")
-            inst_push(mut e.out, fe, "  %bx_s1 = insertvalue { ptr, i64 } %bx_s0, i64 %bx_len, 1")
-            inst_push(mut e.out, fe, "  ret { ptr, i64 } %bx_s1")
+            let sptr = slice_ptr_ty(fe.target)
+            let spty = pair_ty(sptr)
+            if sptr == "ptr" {
+                inst_push(mut e.out, fe, "  %bx_s0 = insertvalue { ptr, i64 } poison, ptr %bx_ptr, 0")
+                inst_push(mut e.out, fe, "  %bx_s1 = insertvalue { ptr, i64 } %bx_s0, i64 %bx_len, 1")
+                inst_push(mut e.out, fe, "  ret { ptr, i64 } %bx_s1")
+            } else {
+                inst_push(mut e.out, fe, "  %bx_sp = addrspacecast ptr %bx_ptr to ${sptr}")
+                inst_push(mut e.out, fe, "  %bx_s0 = insertvalue ${spty} poison, ${sptr} %bx_sp, 0")
+                inst_push(mut e.out, fe, "  %bx_s1 = insertvalue ${spty} %bx_s0, i64 %bx_len, 1")
+                inst_push(mut e.out, fe, "  ret ${spty} %bx_s1")
+            }
         }
         StdBoxPrimitive.View { elem_ty, .. } => {
             e.out.push("  %bx_raw = load "); e.out.push(ity); e.out.push(", ptr %arg_0, align "); e.out.push_u64(pal); push_inst_end(mut e.out, fe)
@@ -292,8 +302,9 @@ pub fn emit_std_box_primitive(mut e: Emit, mut run: FnEmit, m: BirModule, prim: 
             if !view_is_pair(m, elem_ty) {
                 inst_push(mut e.out, fe, "  ret ptr %bx_cell")
             } else if m.types[elem_ty.to_u64()] is BirTypeNode.Slice { .. } {
-                e.out.push("  %bx_sv = load { ptr, i64 }, ptr %bx_cell, align "); e.out.push_u64(pal); push_inst_end(mut e.out, fe)
-                inst_push(mut e.out, fe, "  ret { ptr, i64 } %bx_sv")
+                let spty = pair_ty(slice_ptr_ty(fe.target))
+                e.out.push("  %bx_sv = load "); e.out.push(spty.clone()); e.out.push(", ptr %bx_cell, align "); e.out.push_u64(pal); push_inst_end(mut e.out, fe)
+                inst_push(mut e.out, fe, "  ret ${spty} %bx_sv")
             } else {
                 let sty = str_handle_ty(pw)
                 let li = str_len_idx(pw)

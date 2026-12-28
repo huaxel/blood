@@ -109,7 +109,7 @@ priv fn idx_test_finish_consts(uin: UnitInput, m: BirModule, mut em: Emit, cdefs
     let refs = empty_unit_refs()
     refs.consts = cdefs.clone()
     let parts = UnitRender { refs, strings: static_strings(), bodies: [], helpers: [], ops: [], leaf_defs: [] }
-    finish_fn_unit_in(uin, m, mut em, mut parts, false)?
+    finish_fn_unit_in(uin, m, mut em, mut parts, false, uin.function.params)?
 }
 
 /// Verify `unit_input_own_module` preserves all `n_structs + n_enums` layout refs (including an

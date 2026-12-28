@@ -19,7 +19,7 @@ pub fn push_inst_end(mut out: str, fe: FnEmitter) { if fe.debug is DebugInfo.Dwa
 pub fn push_ty_fast(mut out: str, m: BirModule, mut memo: EmitMemo, ty: u32) {
     match m.types[ty.to_u64()] {
         BirTypeNode.Unit => out.push("i8"), BirTypeNode.Bool => out.push("i1"), BirTypeNode.Scalar { scalar } => out.push(llvm_scalar(scalar)),
-        BirTypeNode.Str => out.push(str_handle_ty(memo.abi.ptr)), BirTypeNode.Buf { .. } => out.push(handle_ty()), BirTypeNode.Slice { .. } => out.push("{ ptr, i64 }"),
+        BirTypeNode.Str => out.push(str_handle_ty(memo.abi.ptr)), BirTypeNode.Buf { .. } => out.push(handle_ty()), BirTypeNode.Slice { .. } => { out.push("{ "); out.push(slice_ptr_ty(memo.target)); out.push(", i64 }") },
         BirTypeNode.Struct { .. } | BirTypeNode.Enum { .. } if ty.to_u64() < memo.ty_names.len() && memo.ty_names.get(ty.to_u64()).len() > 0 => push_cached_nominal(mut out, m, mut memo, ty, ty.to_u64()),
         BirTypeNode.Array { elem, len } => { out.push("["); out.push_u64(len.to_u64()); out.push(" x "); if m.types[elem.to_u64()] is BirTypeNode.Scalar { scalar } { out.push(llvm_scalar(scalar)) } else { push_mem_ty(mut out, m, mut memo, elem) }; out.push("]") }
         _ => push_llvm_ty(mut out, m, mut memo, ty),

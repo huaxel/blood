@@ -35,7 +35,7 @@ priv fn copy_is_ssa_alias(m: BirModule, mut abi: AbiMemo, ty: u32) -> bool {
     ty.to_u64() < m.types.len() && !uses_reg_cell(m, mut abi, ty)
 }
 
-pub fn push_load(mut out: str, fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, dst: u32, ptr: str) fails { BodyGap } {
+pub fn push_load(mut out: str, fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, dst: u32, ptr: str, ptr_ty: str = "ptr") fails { BodyGap } {
     let ty = body_reg_ty(c, dst)
     let sa = type_size_align(m, mut memo.abi, ty)
     if uses_reg_cell(m, mut memo.abi, ty) {
@@ -47,10 +47,10 @@ pub fn push_load(mut out: str, fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: 
         }
     } else if load_is_unit_zero(m, mut memo.abi, ty) { push_select(mut out, fe, fe.frame.regs[dst.to_u64()], "i8", "0") }
     else if m.types[ty.to_u64()] is BirTypeNode.Bool {
-        push_bool_load(mut out, fe, fe.frame.regs[dst.to_u64()], ptr, sa.align, fe.active_alias_md)
+        push_bool_load(mut out, fe, fe.frame.regs[dst.to_u64()], ptr, sa.align, fe.active_alias_md, ptr_ty)
     }
     else {
-        out.push("  "); out.push(fe.frame.regs[dst.to_u64()]); out.push(" = load "); push_ty_fast(mut out, m, mut memo, ty); out.push(", ptr "); out.push(ptr); out.push(", align "); out.push_u64(sa.align); push_load_md(mut out, m, mut memo.abi, ty)
+        out.push("  "); out.push(fe.frame.regs[dst.to_u64()]); out.push(" = load "); push_ty_fast(mut out, m, mut memo, ty); out.push(", "); out.push(ptr_ty); out.push(" "); out.push(ptr); out.push(", align "); out.push_u64(sa.align); push_load_md(mut out, m, mut memo.abi, ty)
         if fe.active_alias_md.len() > 0u64 { out.push(fe.active_alias_md) }
         push_inst_end(mut out, fe)
     }
@@ -225,20 +225,20 @@ pub fn push_frozen_load(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule,
     }
 }
 
-pub fn retained_load(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, dst: u32, ptr: str) fails { BodyGap } {
-    push_load(mut out, fe, c, m, mut memo, dst, ptr)?
+pub fn retained_load(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, dst: u32, ptr: str, ptr_ty: str = "ptr") fails { BodyGap } {
+    push_load(mut out, fe, c, m, mut memo, dst, ptr, ptr_ty)?
     if owns_buf(m, body_reg_ty(c, dst), mut memo.abi) { glue_retain(mut out, mut fe, c, m, mut memo, body_reg_ty(c, dst), reg_cell(fe, dst))? }
 }
 
-pub fn push_store(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, src: u32, ptr: str) fails { BodyGap } {
+pub fn push_store(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, src: u32, ptr: str, ptr_ty: str = "ptr") fails { BodyGap } {
     let sa = type_size_align(m, mut memo.abi, body_reg_ty(c, src))
-    push_store_aligned(mut out, mut fe, c, m, mut memo, src, ptr, sa.align)?
+    push_store_aligned(mut out, mut fe, c, m, mut memo, src, ptr, sa.align, ptr_ty)?
 }
 
 /// Like [[push_store]], with `ptr`'s own ABI alignment (`dst_align`) rather than `src`'s.
 /// Cross-type bitwise copies (`simd<T, N>` <-> `[T; N]`) differ in alignment; stamping
 /// `src`'s 16-byte vector align on an `align 4` array alloca triggers aligned `vmovdqa` #GP at `-O0`.
-pub fn push_store_aligned(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, src: u32, ptr: str, dst_align: u64) fails { BodyGap } {
+pub fn push_store_aligned(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, src: u32, ptr: str, dst_align: u64, ptr_ty: str = "ptr") fails { BodyGap } {
     let ty = body_reg_ty(c, src)
     let sa = type_size_align(m, mut memo.abi, ty)
     if uses_reg_cell(m, mut memo.abi, ty) {
@@ -257,10 +257,10 @@ pub fn push_store_aligned(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModul
     } else if m.types[ty.to_u64()] is BirTypeNode.Unit { () }
     else if m.types[ty.to_u64()] is BirTypeNode.Bool {
         let tmp = "%bz8_${fresh_tmp(mut fe)}"
-        push_bool_store(mut out, fe, fe.frame.regs[src.to_u64()], ptr, dst_align, tmp, fe.active_alias_md)
+        push_bool_store(mut out, fe, fe.frame.regs[src.to_u64()], ptr, dst_align, tmp, fe.active_alias_md, ptr_ty)
     }
     else {
-        out.push("  store "); push_ty_fast(mut out, m, mut memo, ty); out.push(" "); out.push(fe.frame.regs[src.to_u64()]); out.push(", ptr "); out.push(ptr); out.push(", align "); out.push_u64(dst_align)
+        out.push("  store "); push_ty_fast(mut out, m, mut memo, ty); out.push(" "); out.push(fe.frame.regs[src.to_u64()]); out.push(", "); out.push(ptr_ty); out.push(" "); out.push(ptr); out.push(", align "); out.push_u64(dst_align)
         if fe.active_alias_md.len() > 0u64 { out.push(fe.active_alias_md) }
         push_inst_end(mut out, fe)
     }
@@ -989,7 +989,7 @@ pub fn push_make_fn(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
 pub enum TaskCapKind {
     ByValScalar { lty: str, mty: str, align: u64 }
     ByValCoerced
-    ByValSlice
+    ByValSlice { lty: str }
     ByValThinPtr
     ByValStr
     ByValPlain { size: u64, align: u64, pkt_align: u64 }
@@ -1027,7 +1027,7 @@ pub struct TaskCapLayout {
 pub enum TaskCapLayoutKind {
     Scalar { lty: str, ty: u32, align: u64 }
     Coerced
-    Slice
+    Slice { lty: str }
     ThinPtr
     Str
     Plain { size: u64, align: u64, pkt_align: u64 }
@@ -1046,7 +1046,7 @@ priv fn packet_charge_thunk(mut total: u64, mut max_align: u64, mut overflow: bo
     if al > max_align { max_align = al }
 }
 
-pub fn plan_task_packet_layout(m: BirModule, mut abi: AbiMemo, f: BirFunction, f_abi: FnAbi, ncaps: u64) -> TaskPacketLayout fails { BodyGap } {
+pub fn plan_task_packet_layout(m: BirModule, mut abi: AbiMemo, target: LlvmTarget, f: BirFunction, f_abi: FnAbi, ncaps: u64) -> TaskPacketLayout fails { BodyGap } {
     if ncaps > f.params.len() {
         fail BodyGap { reason: "closure task packet captures exceed function parameters" }
     }
@@ -1073,14 +1073,14 @@ pub fn plan_task_packet_layout(m: BirModule, mut abi: AbiMemo, f: BirFunction, f
                     let sa = type_size_align(m, mut abi, p.ty)
                     let al = if sa.align > 0 { sa.align } else { 1u64 }
                     let pad = ty_may_have_padding(m, mut abi, p.ty, 0) || ty_contains_union(m, abi, p.ty, 0)
-                    (TaskCapLayoutKind.Scalar { lty: llvm_value_ty(av), ty: p.ty, align: al }, sa.size, al, pad)
+                    (TaskCapLayoutKind.Scalar { lty: llvm_value_ty(av, slice_ptr_ty(target)), ty: p.ty, align: al }, sa.size, al, pad)
                 }
                 ParamAbi.Coerced => {
                     let sa = type_size_align(m, mut abi, p.ty)
                     let pad = sa.size != 16u64 || ty_may_have_padding(m, mut abi, p.ty, 0) || ty_contains_union(m, abi, p.ty, 0)
                     (TaskCapLayoutKind.Coerced, 16u64, 8u64, pad)
                 }
-                ParamAbi.UnpackedSlice { .. } => (TaskCapLayoutKind.Slice, 16u64, 8u64, is_b32)
+                ParamAbi.UnpackedSlice { .. } => (TaskCapLayoutKind.Slice { lty: pair_ty(slice_param_ptr_ty(pa, slice_ptr_ty(target))) }, 16u64, 8u64, is_b32)
                 ParamAbi.RefPtr { via: RefVia.ThinView, .. } => (TaskCapLayoutKind.ThinPtr, pb, pb, false)
                 ParamAbi.RefPtr { via: RefVia.Place, access: RefAccess.Read, .. } => {
                     if m.types[p.ty.to_u64()] is BirTypeNode.Str {
@@ -1161,7 +1161,7 @@ pub fn plan_task_packet_layout(m: BirModule, mut abi: AbiMemo, f: BirFunction, f
 }
 
 pub fn task_packet_plan(m: BirModule, mut memo: EmitMemo, f: BirFunction, abi: FnAbi, ncaps: u64) -> TaskPacketPlan fails { BodyGap } {
-    let layout = plan_task_packet_layout(m, mut memo.abi, f, abi, ncaps)?
+    let layout = plan_task_packet_layout(m, mut memo.abi, memo.target, f, abi, ncaps)?
     let inner: Vec<str> = Vec.with_capacity(2u64 * ncaps + 1u64)
     let slots: Vec<u64> = Vec.with_capacity(ncaps)
     let kinds: Vec<TaskCapKind> = Vec.with_capacity(ncaps)
@@ -1180,7 +1180,7 @@ pub fn task_packet_plan(m: BirModule, mut memo: EmitMemo, f: BirFunction, abi: F
                 TaskCapKind.ByValScalar { lty, mty: mem_ty(m, mut memo, ty), align }
             }
             TaskCapLayoutKind.Coerced => { inner.push("{ i64, i64 }"); TaskCapKind.ByValCoerced }
-            TaskCapLayoutKind.Slice => { inner.push("{ ptr, i64 }"); TaskCapKind.ByValSlice }
+            TaskCapLayoutKind.Slice { lty } => { inner.push(lty.clone()); TaskCapKind.ByValSlice { lty } }
             TaskCapLayoutKind.ThinPtr => { inner.push("ptr"); TaskCapKind.ByValThinPtr }
             TaskCapLayoutKind.Str => { inner.push(str_handle_ty(memo.abi.ptr)); TaskCapKind.ByValStr }
             TaskCapLayoutKind.Plain { size, align, pkt_align } => { inner.push("[${size} x i8]"); TaskCapKind.ByValPlain { size, align, pkt_align } }
@@ -1246,7 +1246,7 @@ pub fn push_make_stack_fn(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModul
                         load_word_pair(mut out, v, cell, sa.size, sa.align, scr)
                         emit_ir2(mut out, fe, "  store { i64, i64 } ~0, ptr ~1, align 8\n", 0, v, dstp)
                     }
-                    TaskCapKind.ByValSlice => {
+                    TaskCapKind.ByValSlice { lty } => {
                         let direct: Option<(str, str)> = match caps[i] {
                             BirCallArg.ByPlace { place, .. } => match ssa_slice(fe, place) {
                                 Option.Some(SlotStorage.SsaSlice { ptr, len }) => Option.Some((ptr, len))
@@ -1258,16 +1258,16 @@ pub fn push_make_stack_fn(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModul
                             Option.Some((sp, sl)) => {
                                 record_stack_fn_union_cap(mut out, mut fe, dst, i, "", Option<(str, str)>.Some((sp.clone(), sl.clone())))
                                 let s0 = ir_id2("%tps0_", n, i); let s1 = ir_id2("%tps1_", n, i)
-                                emit_ir2(mut out, fe, "  ~0 = insertvalue { ptr, i64 } poison, ptr ~1, 0\n", 0, s0, sp)
-                                emit_ir3(mut out, fe, "  ~0 = insertvalue { ptr, i64 } ~1, i64 ~2, 1\n", 0, s1, s0, sl)
-                                emit_ir2(mut out, fe, "  store { ptr, i64 } ~0, ptr ~1, align 8\n", 0, s1, dstp)
+                                emit_ir2(mut out, fe, "  ~0 = insertvalue ${lty} poison, ptr ~1, 0\n", 0, s0, sp)
+                                emit_ir3(mut out, fe, "  ~0 = insertvalue ${lty} ~1, i64 ~2, 1\n", 0, s1, s0, sl)
+                                emit_ir2(mut out, fe, "  store ${lty} ~0, ptr ~1, align 8\n", 0, s1, dstp)
                             }
                             Option.None => {
                                 let cell = stack_capture_cell(mut out, mut fe, c, m, mut memo, caps[i], i, pa, pty, StackCapLifetime.RetainUntilReturn)?
                                 record_stack_fn_union_cap(mut out, mut fe, dst, i, cell, Option<(str, str)>.None)
                                 let v = ir_id2("%tpv_", n, i)
-                                emit_ir2(mut out, fe, "  ~0 = load { ptr, i64 }, ptr ~1, align 8\n", 0, v, cell)
-                                emit_ir2(mut out, fe, "  store { ptr, i64 } ~0, ptr ~1, align 8\n", 0, v, dstp)
+                                emit_ir2(mut out, fe, "  ~0 = load ${lty}, ptr ~1, align 8\n", 0, v, cell)
+                                emit_ir2(mut out, fe, "  store ${lty} ~0, ptr ~1, align 8\n", 0, v, dstp)
                             }
                         }
                     }

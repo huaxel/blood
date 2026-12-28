@@ -454,12 +454,12 @@ pub enum InlineAttr { Auto, Always, Hint }
 /// Leaves `ret` as the bare [[render_ret_abi]] type; callers emitting a function definition or
 /// declaration overwrite `ret` with [[render_ret_signature]] (which checks the BIR return type so
 /// `noundef` is withheld from unit).
-pub fn ir_fn_head(abi: FnAbi, sret_ty: str, sym: str, linkage: IrLinkage, attrs: str, dbg: str) -> IrFnDef {
+pub fn ir_fn_head(abi: FnAbi, sret_ty: str, sym: str, linkage: IrLinkage, attrs: str, dbg: str, slice_ptr_ty: str = "ptr") -> IrFnDef {
     let params: str = ""
-    push_join(mut params, render_abi_params(abi, AbiNames.Definition, sret_ty))
+    push_join(mut params, render_abi_params(abi, AbiNames.Definition, sret_ty, slice_ptr_ty))
     let decl_params: str = ""
-    push_join(mut decl_params, render_abi_params(abi, AbiNames.Omitted, sret_ty))
-    IrFnDef { sym: sym.clone(), linkage, ret: render_ret_abi(abi.ret), params, decl_params, attrs: attrs.clone(), dbg: dbg.clone(), allocas: Vec.new(), body: "", looped: false }
+    push_join(mut decl_params, render_abi_params(abi, AbiNames.Omitted, sret_ty, slice_ptr_ty))
+    IrFnDef { sym: sym.clone(), linkage, ret: render_ret_abi(abi.ret, slice_ptr_ty), params, decl_params, attrs: attrs.clone(), dbg: dbg.clone(), allocas: Vec.new(), body: "", looped: false }
 }
 
 pub fn whole_slot(place: BirPlace, slot: u32) -> bool {
@@ -856,22 +856,23 @@ pub fn fn_bind_params(mut out: str, fe: FnEmitter, m: BirModule, mut memo: AbiMe
         match slots[p.slot.to_u64()] {
             SlotStorage.SsaSlice { ptr, len } => if abi.params[i] is ParamAbi.Scalar {
                 let an = static_arg_name(i)
-                out.push("  "); out.push(ptr); out.push(" = extractvalue { ptr, i64 } "); out.push(an); out.push(", 0"); push_inst_end(mut out, fe)
-                out.push("  "); out.push(len); out.push(" = extractvalue { ptr, i64 } "); out.push(an); out.push(", 1"); push_inst_end(mut out, fe)
+                let pty = pair_ty(pair_ptr_ty(m, fe.target, p.ty))
+                out.push("  "); out.push(ptr); out.push(" = extractvalue "); out.push(pty); out.push(" "); out.push(an); out.push(", 0"); push_inst_end(mut out, fe)
+                out.push("  "); out.push(len); out.push(" = extractvalue "); out.push(pty); out.push(" "); out.push(an); out.push(", 1"); push_inst_end(mut out, fe)
                 push_moved_slice_len_assume(mut out, fe, m, mut memo, p.ty, i, len)
             }
             .SsaView | .IndirectPtr | .Dead => ()
             SlotStorage.Ptr { name } => match abi.params[i] {
                 ParamAbi.Scalar { value: av } => {
                     let an = static_arg_name(i)
-                    let llvm_ty = llvm_value_ty(av)
+                    let llvm_ty = llvm_value_ty(av, slice_ptr_ty(fe.target))
                     if sa.size != 0 {
                         let pfx: str = if llvm_ty == "i1" { "%arg_${i}.z8" } else { an.clone() }
                         push_abi_store(mut out, fe, av, an, name, sa.size, sa.align, pfx)
                     }
-                    if av is AbiValue.Slice {
+                    if av is AbiValue.Slice || av is AbiValue.StrPair {
                         let lv = "%mslen_v_${i}"
-                        out.push("  "); out.push(lv); out.push(" = extractvalue { ptr, i64 } "); out.push(an); out.push(", 1"); push_inst_end(mut out, fe)
+                        out.push("  "); out.push(lv); out.push(" = extractvalue "); out.push(pair_ty(pair_ptr_ty(m, fe.target, p.ty))); out.push(" "); out.push(an); out.push(", 1"); push_inst_end(mut out, fe)
                         push_moved_slice_len_assume(mut out, fe, m, mut memo, p.ty, i, lv)
                     }
                 }

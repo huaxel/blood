@@ -523,7 +523,7 @@ priv fn emit_unit_leaves(
             .Some(prim) => emit_std_box_primitive(mut e, mut lrun, m, prim)?
             .None => emit_function(mut e, mut lrun, m)?
         }
-        let lret = render_ret_signature(m, lrun.ctx.f.return_type, lrun.ctx.abi.ret)
+        let lret = render_ret_signature(m, lrun.ctx.f.return_type, lrun.ctx.abi.ret, slice_ptr_ty(target))
         let lsym = leaf_def.sym.clone()
         leaf_def.ret = lret.clone()
         bodies.push(fn_def_row(move leaf_def))

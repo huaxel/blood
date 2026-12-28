@@ -649,7 +649,7 @@ priv fn closure_capture_scratch_charge(m: BirModule, mut abi: AbiMemo, pa: Param
 /// Fail closed on any closure whose thunk ABI or captures disagree with its lifted body:
 /// parameter types, conventions and ABI, capture types (and owning `Move` captures), result
 /// type and `fails` wrapper, task-packet size overflow, and thunk scratch-frame budget.
-priv fn validate_closure_glue(m: BirModule, mut abi: AbiMemo, code: u32, env: ClosureGlue, mut seen: Vec<u32>, mut spill: SpillU32Set) -> CheckedClosure fails { BodyGap } {
+priv fn validate_closure_glue(m: BirModule, mut abi: AbiMemo, target: LlvmTarget, code: u32, env: ClosureGlue, mut seen: Vec<u32>, mut spill: SpillU32Set) -> CheckedClosure fails { BodyGap } {
     let body_row = fn_row_or_gap(abi.functions, code)?
     let body_fn = m.functions[body_row].function
     let np = env.params.len()
@@ -704,7 +704,7 @@ priv fn validate_closure_glue(m: BirModule, mut abi: AbiMemo, code: u32, env: Cl
     let thunk_bytes: u64 = 0u64
     let thunk_align: u64 = 16u64
     if is_task_packet_closure(m, np, env.ret, env.caps.len()) {
-        let pkt = plan_task_packet_layout(m, mut abi, body_fn, body_abi, env.caps.len())?
+        let pkt = plan_task_packet_layout(m, mut abi, target, body_fn, body_abi, env.caps.len())?
         for i in 0..pkt.caps.len() {
             match pkt.caps[i].kind {
                 TaskCapLayoutKind.Ptr => closure_capture_scratch_charge(m, mut abi, body_abi.params[np + i], body_fn.params[np + i].ty, mut thunk_bytes, mut thunk_align)?
@@ -753,7 +753,7 @@ priv fn check_forwarding_closure(m: BirModule, abi: AbiMemo, params: Vec<BirFnPa
 pub fn write_closure_helpers(mut out: GlueOut, m: BirModule, mut memo: EmitMemo, ids: Vec<u32>, code: u32, env: ClosureGlue) fails { BodyGap } {
     let seen: Vec<u32> = Vec.new()
     let spill = SpillU32Set {}
-    let checked = validate_closure_glue(m, mut memo.abi, code, env, mut seen, mut spill)?
+    let checked = validate_closure_glue(m, mut memo.abi, memo.target, code, env, mut seen, mut spill)?
     write_closure_helpers_checked(mut out, m, mut memo, ids, code, env, move checked)?
 }
 
@@ -763,7 +763,7 @@ priv fn write_closure_helpers_checked(mut out: GlueOut, m: BirModule, mut memo: 
     let callee = memo_fn_symbol(m, memo, code)?
     let CheckedClosure { body_row, abi, body, large_frame } = move checked
     let body_fn = m.functions[body_row].function
-    let sig = llvm_signature(abi)
+    let sig = llvm_signature(abi, slice_ptr_ty(memo.target))
     let np = env.params.len()
     let args: Vec<str> = Vec.new()
     let params: Vec<IrParam> = Vec.new()
@@ -820,9 +820,10 @@ priv fn write_closure_helpers_checked(mut out: GlueOut, m: BirModule, mut memo: 
                     out.body.push("  %v_$i = load { i64, i64 }, ptr %cp_$i, align 8\n")
                     args.push("{ i64, i64 } %v_$i")
                 }
-                TaskCapKind.ByValSlice => {
-                    out.body.push("  %v_$i = load { ptr, i64 }, ptr %cp_$i, align 8\n  %v_$i.p = extractvalue { ptr, i64 } %v_$i, 0\n  %v_$i.l = extractvalue { ptr, i64 } %v_$i, 1\n")
-                    args.push("ptr %v_$i.p"); args.push("i64 %v_$i.l")
+                TaskCapKind.ByValSlice { lty } => {
+                    let sptr = slice_param_ptr_ty(body.params[np + i], slice_ptr_ty(memo.target))
+                    out.body.push("  %v_$i = load ${lty}, ptr %cp_$i, align 8\n  %v_$i.p = extractvalue ${lty} %v_$i, 0\n  %v_$i.l = extractvalue ${lty} %v_$i, 1\n")
+                    args.push("${sptr} %v_$i.p"); args.push("i64 %v_$i.l")
                 }
                 TaskCapKind.ByValThinPtr => {
                     let (al, mutf): (u64, bool) = match body.params[np + i] { ParamAbi.RefPtr { align, access, .. } => (align, access.is_writable()), _ => (ptr_bytes(memo.abi.ptr), false) }
@@ -842,7 +843,7 @@ priv fn write_closure_helpers_checked(mut out: GlueOut, m: BirModule, mut memo: 
                 }
                 TaskCapKind.ByPtr => {
                     out.body.push("  %c_$i = load ptr, ptr %cp_$i, align ${ptr_bytes(memo.abi.ptr)}\n")
-                    env_capture_arg(mut out.body, m, mut memo.abi, body.params[np + i], body_fn.params[np + i].ty, body_fn.params[np + i].ty, "%c_$i", "%v_$i", "%vw_$i", mut args)
+                    env_capture_arg(mut out.body, m, mut memo.abi, body.params[np + i], body_fn.params[np + i].ty, body_fn.params[np + i].ty, "%c_$i", "%v_$i", "%vw_$i", mut args, slice_ptr_ty(memo.target))
                 }
             }
         }
@@ -852,7 +853,7 @@ priv fn write_closure_helpers_checked(mut out: GlueOut, m: BirModule, mut memo: 
         }
         for i in 0..env.caps.len() {
             out.body.push("  %cp_$i = getelementptr inbounds $st, ptr %env, i64 0, i64 $i\n  %c_$i = load ptr, ptr %cp_$i, align ${ptr_bytes(memo.abi.ptr)}\n")
-            env_capture_arg(mut out.body, m, mut memo.abi, body.params[np + i], body_fn.params[np + i].ty, body_fn.params[np + i].ty, "%c_$i", "%v_$i", "%vw_$i", mut args)
+            env_capture_arg(mut out.body, m, mut memo.abi, body.params[np + i], body_fn.params[np + i].ty, body_fn.params[np + i].ty, "%c_$i", "%v_$i", "%vw_$i", mut args, slice_ptr_ty(memo.target))
         }
     }
     push_caller_site(body, mut args, "@.blame_host", "-1")

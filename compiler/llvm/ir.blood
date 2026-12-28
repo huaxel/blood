@@ -1830,12 +1830,14 @@ priv fn push_ir_cond_br(mut out: str, fe: FnEmitter, cond: str, then_lbl: str, e
 
 /// A typed load from `ptr` at `align`.
 @inline
-priv fn push_ir_load(mut out: str, fe: FnEmitter, dst: str, ty: str, ptr: str, align: u64) {
+priv fn push_ir_load(mut out: str, fe: FnEmitter, dst: str, ty: str, ptr: str, align: u64, ptr_ty: str = "ptr") {
     out.push("  ")
     out.push(dst)
     out.push(" = load ")
     out.push(ty)
-    out.push(", ptr ")
+    out.push(", ")
+    out.push(ptr_ty)
+    out.push(" ")
     out.push(ptr)
     out.push(", align ")
     out.push_u64(align)
@@ -1844,12 +1846,14 @@ priv fn push_ir_load(mut out: str, fe: FnEmitter, dst: str, ty: str, ptr: str, a
 
 /// A typed store of `val` to `ptr` at `align`.
 @inline
-priv fn push_ir_store(mut out: str, fe: FnEmitter, ty: str, val: str, ptr: str, align: u64) {
+priv fn push_ir_store(mut out: str, fe: FnEmitter, ty: str, val: str, ptr: str, align: u64, ptr_ty: str = "ptr") {
     out.push("  store ")
     out.push(ty)
     out.push(" ")
     out.push(val)
-    out.push(", ptr ")
+    out.push(", ")
+    out.push(ptr_ty)
+    out.push(" ")
     out.push(ptr)
     out.push(", align ")
     out.push_u64(align)
@@ -1895,7 +1899,7 @@ priv fn unsigned_gep_op(pw: PtrWidth) -> str {
 /// `i32` offsets >= 2 GiB as negative (poison) and `nuw` requires LLVM 19+ (rejected
 /// by Clang 16–18). `PtrWidth.B64` keeps the i64 `inbounds` GEP.
 @inline
-priv fn push_ir_unsigned_gep(mut out: str, fe: FnEmitter, dst: str, ty: str, base: str, index: GepIndex) {
+priv fn push_ir_unsigned_gep(mut out: str, fe: FnEmitter, dst: str, ty: str, base: str, index: GepIndex, ptr_ty: str = "ptr") {
     let is_b32 = fe.ptr_width is .B32
     let idx: view str = match index {
         .PointerWidth(value) => value
@@ -1914,7 +1918,9 @@ priv fn push_ir_unsigned_gep(mut out: str, fe: FnEmitter, dst: str, ty: str, bas
     out.push(" = ")
     out.push(unsigned_gep_op(fe.ptr_width))
     out.push(ty)
-    out.push(", ptr ")
+    out.push(", ")
+    out.push(ptr_ty)
+    out.push(" ")
     out.push(base)
     out.push(if is_b32 { ", i32 " } else { ", i64 " })
     out.push(idx)

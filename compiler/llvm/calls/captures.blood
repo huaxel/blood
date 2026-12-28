@@ -38,11 +38,12 @@ pub fn env_capture_cell(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule,
                         c_push_entry_alloca(mut fe, ecap, str_handle_ty(fe.ptr_width), 8)
                         stage_str_view_slot(mut out, mut fe, ecap, ptr, len)
                     } else {
-                        c_push_entry_alloca(mut fe, ecap, "{ ptr, i64 }", 8)
+                        let spty = pair_ty(pair_ptr_ty(m, fe.target, ty))
+                        c_push_entry_alloca(mut fe, ecap, spty, 8)
                         let nid = ir_id("", n)
-                        inst_ir2(mut out, fe, "  %ecs0_~0 = insertvalue { ptr, i64 } poison, ptr ~1, 0", nid, ptr)
-                        inst_ir2(mut out, fe, "  %ecs1_~0 = insertvalue { ptr, i64 } %ecs0_~0, i64 ~1, 1", nid, len)
-                        inst_ir2(mut out, fe, "  store { ptr, i64 } %ecs1_~0, ptr ~1, align 8", nid, ecap)
+                        inst_ir2(mut out, fe, "  %ecs0_~0 = insertvalue ${spty} poison, ptr ~1, 0", nid, ptr)
+                        inst_ir2(mut out, fe, "  %ecs1_~0 = insertvalue ${spty} %ecs0_~0, i64 ~1, 1", nid, len)
+                        inst_ir2(mut out, fe, "  store ${spty} %ecs1_~0, ptr ~1, align 8", nid, ecap)
                     }
                     return ecap
                 }
@@ -504,7 +505,7 @@ pub fn env_capture_scratch_ty(m: BirModule, mut memo: EmitMemo, pa: ParamAbi, ty
 /// memory byte), a record is the cell itself, a thin `view T` the `T*` the cell holds, and a
 /// slice (or `str`) is split into its pointer and length. `held` is the type the cell holds: `ty`
 /// for a `[N x ptr]` env ([[env_capture_cell]] converts), the captured register's for a heap env.
-pub fn env_capture_arg(mut out: str, m: BirModule, mut memo: AbiMemo, pa: ParamAbi, ty: u32, held: u32, cell: str, v: str, scratch: str, mut args: Vec<str>) {
+pub fn env_capture_arg(mut out: str, m: BirModule, mut memo: AbiMemo, pa: ParamAbi, ty: u32, held: u32, cell: str, v: str, scratch: str, mut args: Vec<str>, slice_pt: str = "ptr") {
     // The cell holds `held`, which may be a thin view k levels deeper than the parameter reads: peel
     // each level with a `load ptr` until it holds `ty` itself, so no branch below reads 16 bytes out
     // of an 8-byte `ptr` cell.
@@ -522,7 +523,7 @@ pub fn env_capture_arg(mut out: str, m: BirModule, mut memo: AbiMemo, pa: ParamA
     }
     match pa {
         ParamAbi.Scalar { value: av } => {
-            let llvm_ty = llvm_value_ty(av)
+            let llvm_ty = llvm_value_ty(av, slice_pt)
             let sa = type_size_align(m, mut memo, ty)
             if sa.size == 0 {
                 args.push("$llvm_ty 0")
@@ -537,7 +538,7 @@ pub fn env_capture_arg(mut out: str, m: BirModule, mut memo: AbiMemo, pa: ParamA
             args.push("{ i64, i64 } $v")
         }
         ParamAbi.RefPtr { via, .. } => {
-            let attrs = render_call_param(pa, PtrAlias.Shared)
+            let attrs = render_call_param(pa, PtrAlias.Shared, slice_pt)
             if via is RefVia.ThinView && thin_depth(m, at) >= thin_depth(m, ty) {
                 push_ir_load(mut out, pf, v, "ptr", cur, ptr_bytes(memo.ptr))
                 args.push(render_operand(attrs, v))
@@ -545,15 +546,19 @@ pub fn env_capture_arg(mut out: str, m: BirModule, mut memo: AbiMemo, pa: ParamA
         }
         ParamAbi.AggregateByMovePtr { size, align, .. } => if scratch == "" {
             // No scratch slot: the caller had nowhere to copy, so the capture's cell is the argument.
-            args.push(render_operand(render_call_param(pa, PtrAlias.Shared), cur))
+            args.push(render_operand(render_call_param(pa, PtrAlias.Shared, slice_pt), cur))
         } else {
             out.push("  call void @llvm.memcpy.p0.p0.i64(ptr nonnull align $align $scratch, ptr nonnull align $align $cur, i64 $size, i1 false)\n")
-            args.push(render_operand(render_call_param(pa, PtrAlias.Shared), scratch))
+            args.push(render_operand(render_call_param(pa, PtrAlias.Shared, slice_pt), scratch))
         }
         ParamAbi.UnpackedSlice { .. } => {
+            let pptr = slice_param_ptr_ty(pa, slice_pt)
             if m.types[at.to_u64()] is BirTypeNode.Str { push_env_str_view(mut out, v, cur, memo.ptr) }
-            else { out.push("  $v = load { ptr, i64 }, ptr $cur, align 8\n  $v.p = extractvalue { ptr, i64 } $v, 0\n  $v.l = extractvalue { ptr, i64 } $v, 1\n") }
-            args.push("ptr $v.p"); args.push("i64 $v.l")
+            else {
+                let spty = pair_ty(pptr)
+                out.push("  $v = load ${spty}, ptr $cur, align 8\n  $v.p = extractvalue ${spty} $v, 0\n  $v.l = extractvalue ${spty} $v, 1\n")
+            }
+            args.push("${pptr} $v.p"); args.push("i64 $v.l")
         }
     }
 }

@@ -100,7 +100,14 @@ priv fn emit_sha_blocks_prep(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirMo
     invalidate_union_caps(mut out, fe, state)
     let (sp, slen) = slice_slot_parts(mut out, mut fe, c, m, mut memo, state)?
     let n = fresh_tmp(mut fe)
-    emit_ir3(mut out, fe, "  %~1_bp_~n = extractvalue { ptr, i64 } ~0, 0\n  %~1_bl_~n = extractvalue { ptr, i64 } ~0, 1\n  %~1_nb_~n = lshr i64 %~1_bl_~n, ~2\n", n, reg_ssa(fe, blocks), pfx, ir_id("", shift))
+    let pptr = slice_ptr_ty(fe.target)
+    let spty = pair_ty(pptr)
+    if pptr == "ptr" {
+        emit_ir3(mut out, fe, "  %~1_bp_~n = extractvalue ${spty} ~0, 0\n", n, reg_ssa(fe, blocks), pfx, ir_id("", shift))
+    } else {
+        emit_ir3(mut out, fe, "  %~1_bp0_~n = extractvalue ${spty} ~0, 0\n  %~1_bp_~n = addrspacecast ${pptr} %~1_bp0_~n to ptr\n", n, reg_ssa(fe, blocks), pfx, ir_id("", shift))
+    }
+    emit_ir3(mut out, fe, "  %~1_bl_~n = extractvalue ${spty} ~0, 1\n  %~1_nb_~n = lshr i64 %~1_bl_~n, ~2\n", n, reg_ssa(fe, blocks), pfx, ir_id("", shift))
     if !bounds_trap_free(bounds, fe.bounds) {
         emit_ir3(mut out, fe, "  %~1_oob_~n = icmp ult i64 ~0, ~2\n", n, slen, pfx, ir_id("", min_state))
         trap_guard(mut out, mut fe, TrapGuard { cond: "%${pfx}_oob_$n", bad: "${pfx}_trap_$n", ok: "${pfx}_ok_$n" }, "bounds_check")

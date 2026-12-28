@@ -106,18 +106,18 @@ pub fn emit_ir3(mut out: str, fe: FnEmitter, tpl: str, n: u64, a: str, b1: str, 
 
 /// Emits the aligned-1 load for `BirOp.LoadLe` from `%llp_<n>`, byte-swapping on big-endian
 /// targets via `@llvm.bswap` to match `BirOp.StoreLe`.
-pub fn emit_load_le_word(mut out: str, fe: FnEmitter, n: u64, dst_ssa: view str, ty: view str, little_endian: bool) {
+pub fn emit_load_le_word(mut out: str, fe: FnEmitter, n: u64, dst_ssa: view str, ty: view str, little_endian: bool, ptr_ty: str = "ptr") {
     if little_endian {
-        emit_ir2(mut out, fe, "  ~0 = load ~1, ptr %llp_~n, align 1\n", n, dst_ssa, ty)
+        emit_ir2(mut out, fe, "  ~0 = load ~1, ${ptr_ty} %llp_~n, align 1\n", n, dst_ssa, ty)
     } else {
-        emit_ir1(mut out, fe, "  %llraw_~n = load ~0, ptr %llp_~n, align 1\n", n, ty)
+        emit_ir1(mut out, fe, "  %llraw_~n = load ~0, ${ptr_ty} %llp_~n, align 1\n", n, ty)
         emit_ir2(mut out, fe, "  ~0 = call ~1 @llvm.bswap.~1(~1 %llraw_~n)\n", n, dst_ssa, ty)
     }
 }
 
 /// Advance by a checked i64 byte or element offset. Only 32-bit targets use `idx32`.
-pub fn emit_unsigned_gep(mut out: str, fe: FnEmitter, gep: str, idx32: str, elem_llvm: str, base: str, idx: str) {
-    push_ir_unsigned_gep(mut out, fe, gep, elem_llvm, base, .Wide { value: idx, tmp: idx32 })
+pub fn emit_unsigned_gep(mut out: str, fe: FnEmitter, gep: str, idx32: str, elem_llvm: str, base: str, idx: str, ptr_ty: str = "ptr") {
+    push_ir_unsigned_gep(mut out, fe, gep, elem_llvm, base, .Wide { value: idx, tmp: idx32 }, ptr_ty)
 }
 
 /// The `nonnull`, `<ea>`-aligned object an empty slice of `<ea>`-aligned items points at:
@@ -614,9 +614,16 @@ pub fn push_rt_view(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
         }
         BirOp.StrFromUtf8Unchecked { dst, src } => {
             let n = fresh_tmp(mut fe)
-            emit_ir1(mut out, fe, "  %uvp_~n = extractvalue { ptr, i64 } ~0, 0\n  %uvl_~n = extractvalue { ptr, i64 } ~0, 1\n", n, reg_ssa(fe, src))
-            if compiler.target_stores_le(c.target) { emit_str_from_utf8_sso(mut out, mut fe, c, m, memo, dst, ir_id("%uvp_", n), ir_id("%uvl_", n))? }
-            else { let addr = rt_address(mut out, mut fe, ir_id("%uvp_", n)); let site = rt_site(mut out, mut fe); rt_str_copy_result(mut out, mut fe, m, memo, dst, addr, ir_id("%uvl_", n), site)? }
+            let sptr = pair_ptr_ty(m, fe.target, body_reg_ty(c, src))
+            let spty = pair_ty(sptr)
+            emit_ir1(mut out, fe, "  %uvp_~n = extractvalue ${spty} ~0, 0\n  %uvl_~n = extractvalue ${spty} ~0, 1\n", n, reg_ssa(fe, src))
+            let up: str = if sptr == "ptr" { ir_id("%uvp_", n) } else {
+                let cn = fresh_tmp(mut fe)
+                emit_ir1(mut out, fe, "  %uvpc_~n = addrspacecast ${sptr} ~0 to ptr\n", cn, ir_id("%uvp_", n))
+                ir_id("%uvpc_", cn)
+            }
+            if compiler.target_stores_le(c.target) { emit_str_from_utf8_sso(mut out, mut fe, c, m, memo, dst, up, ir_id("%uvl_", n))? }
+            else { let addr = rt_address(mut out, mut fe, up); let site = rt_site(mut out, mut fe); rt_str_copy_result(mut out, mut fe, m, memo, dst, addr, ir_id("%uvl_", n), site)? }
         }
         BirOp.BufIntoStr { dst, src, len, bounds } => {
             let n = fresh_tmp(mut fe)
@@ -646,10 +653,13 @@ pub fn push_rt_view(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
             }
         }
         BirOp.LoadLe { dst, is_u64, src, index, bounds } => {
-            let s = if m.types[body_reg_ty(c, src).to_u64()] is BirTypeNode.Str { rt_str_parts(mut out, mut fe, src) } else {
+            let src_ty = body_reg_ty(c, src)
+            let src_pptr = pair_ptr_ty(m, fe.target, src_ty)
+            let s = if m.types[src_ty.to_u64()] is BirTypeNode.Str { rt_str_parts(mut out, mut fe, src) } else {
                 let n = fresh_tmp(mut fe)
                 let sv = reg_ssa(fe, src)
-                emit_ir1(mut out, fe, "  %llsp_~n = extractvalue { ptr, i64 } ~0, 0\n  %llsl_~n = extractvalue { ptr, i64 } ~0, 1\n", n, sv)
+                let spty = pair_ty(src_pptr)
+                emit_ir1(mut out, fe, "  %llsp_~n = extractvalue ${spty} ~0, 0\n  %llsl_~n = extractvalue ${spty} ~0, 1\n", n, sv)
                 StrOperands { ptr: ir_id("%llsp_", n), len: ir_id("%llsl_", n), owner: "" }
             }
             let idx = reg_ssa(fe, index)
@@ -657,8 +667,8 @@ pub fn push_rt_view(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
             let ty: str = if is_u64 { "i64" } else { "i32" }
             let w: str = if is_u64 { "8" } else { "4" }
             emit_word_span_bounds(mut out, mut fe, "ll", n, bounds, s.len, w, idx)
-            emit_unsigned_gep(mut out, fe, ir_id("%llp_", n), ir_id("%llpi_", n), "i8", s.ptr, idx)
-            emit_load_le_word(mut out, fe, n, reg_ssa(fe, dst), ty, compiler.target_stores_le(c.target))
+            emit_unsigned_gep(mut out, fe, ir_id("%llp_", n), ir_id("%llpi_", n), "i8", s.ptr, idx, src_pptr)
+            emit_load_le_word(mut out, fe, n, reg_ssa(fe, dst), ty, compiler.target_stores_le(c.target), src_pptr)
         }
         BirOp.StoreLe { place, width, value, index, bounds } => {
             invalidate_union_caps(mut out, fe, place)
@@ -683,8 +693,9 @@ pub fn push_rt_view(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
                 emit_ir2(mut out, fe, "  %stbs_~n = call ~0 @llvm.bswap.~0(~0 ~1)\n", n, ty, stored)
                 stored = ir_id("%stbs_", n)
             }
-            emit_unsigned_gep(mut out, fe, ir_id("%stp_", n), ir_id("%stpi_", n), "i8", base, idx)
-            emit_ir4(mut out, fe, "  store ~2 ~3, ptr %stp_~n, align 1\n", n, base, idx, ty, stored)
+            let base_pptr = if on_buf { "ptr" } else { pair_ptr_ty(m, fe.target, place_type(c.f, place)) }
+            emit_unsigned_gep(mut out, fe, ir_id("%stp_", n), ir_id("%stpi_", n), "i8", base, idx, base_pptr)
+            emit_ir4(mut out, fe, "  store ~2 ~3, ${base_pptr} %stp_~n, align 1\n", n, base, idx, ty, stored)
         }
         BirOp.VolatileZero { place } => {
             invalidate_union_caps(mut out, fe, place)
@@ -722,21 +733,32 @@ pub fn push_rt_view(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
             let lo = reg_ssa(fe, start)
             let hi = reg_ssa(fe, end)
             let ty = mem_ty(m, mut memo, elem_ty)
-            let text = m.types[body_reg_ty(c, src).to_u64()] is BirTypeNode.Str
+            let src_ty = body_reg_ty(c, src)
+            let text = m.types[src_ty.to_u64()] is BirTypeNode.Str
+            let src_pptr = pair_ptr_ty(m, fe.target, src_ty)
+            let src_spty = pair_ty(src_pptr)
+            let dst_pptr = pair_ptr_ty(m, fe.target, body_reg_ty(c, dst))
+            let dst_spty = pair_ty(dst_pptr)
             let whole = if text { rt_str_parts(mut out, mut fe, src) } else { StrOperands { ptr: "", len: "", owner: "" } }
             let n = fresh_tmp(mut fe)
             let base: str = if text { whole.ptr.clone() } else { ir_id("%slsp0_", n) }
-            if !text { emit_ir1(mut out, fe, "  %slsp0_~n = extractvalue { ptr, i64 } ~0, 0\n", n, reg_ssa(fe, src)) }
+            if !text { emit_ir1(mut out, fe, "  %slsp0_~n = extractvalue ${src_spty} ~0, 0\n", n, reg_ssa(fe, src)) }
             if !(bounds is Bounds.Proved) {
                 let len: str = if text { whole.len.clone() } else { ir_id("%slsl0_", n) }
-                if !text { emit_ir1(mut out, fe, "  %slsl0_~n = extractvalue { ptr, i64 } ~0, 1\n", n, reg_ssa(fe, src)) }
+                if !text { emit_ir1(mut out, fe, "  %slsl0_~n = extractvalue ${src_spty} ~0, 1\n", n, reg_ssa(fe, src)) }
                 emit_ir3(mut out, fe, "  %slsa_~n = icmp ugt i64 ~0, ~1\n  %slsb_~n = icmp ugt i64 ~1, ~2\n  %slsc_~n = or i1 %slsa_~n, %slsb_~n\n  br i1 %slsc_~n, label %slstrap_~n, label %slsok_~n~T\nslstrap_~:", n, lo, hi, len)
                 rt_bounds_trap(mut out, mut fe)
                 emit_ir0(mut out, fe, "slsok_~:", n)
             }
-            emit_unsigned_gep(mut out, fe, ir_id("%slsp_", n), ir_id("%slspi_", n), ty, base, lo)
+            emit_unsigned_gep(mut out, fe, ir_id("%slsp_", n), ir_id("%slspi_", n), ty, base, lo, src_pptr)
+            let gep_p = ir_id("%slsp_", n)
+            let out_p: str = if src_pptr == dst_pptr { gep_p } else {
+                let cn = fresh_tmp(mut fe)
+                emit_ir2(mut out, fe, "  %slspc_~n = addrspacecast ${src_pptr} ~0 to ${dst_pptr}\n", cn, gep_p, "")
+                ir_id("%slspc_", cn)
+            }
             emit_ir2(mut out, fe, "  %slsl_~n = sub i64 ~0, ~1\n", n, hi, lo)
-            emit_ir1(mut out, fe, "  %slsv_~n = insertvalue { ptr, i64 } poison, ptr %slsp_~n, 0\n  ~0 = insertvalue { ptr, i64 } %slsv_~n, i64 %slsl_~n, 1\n", n, reg_ssa(fe, dst))
+            emit_ir3(mut out, fe, "  %slsv_~n = insertvalue ${dst_spty} poison, ${dst_pptr} ~0, 0\n  ~1 = insertvalue ${dst_spty} %slsv_~n, i64 %slsl_~n, 1\n", n, out_p, reg_ssa(fe, dst), "")
         }
         _ => fail BodyGap { reason: "view emitter received a foreign op" }
     }
@@ -783,7 +805,9 @@ pub fn push_region_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
         }
         BirOp.ArenaEmptySlice { dst } => {
             let n = fresh_tmp(mut fe)
-            emit_ir1(mut out, fe, "  %aes0_~n = insertvalue { ptr, i64 } poison, ptr null, 0\n  ~0 = insertvalue { ptr, i64 } %aes0_~n, i64 0, 1\n", n, reg_ssa(fe, dst))
+            let sptr = pair_ptr_ty(m, fe.target, body_reg_ty(c, dst))
+            let spty = pair_ty(sptr)
+            emit_ir1(mut out, fe, "  %aes0_~n = insertvalue ${spty} poison, ${sptr} null, 0\n  ~0 = insertvalue ${spty} %aes0_~n, i64 0, 1\n", n, reg_ssa(fe, dst))
         }
         BirOp.ArenaAllocSlice { dst, elem_ty, len, init } => {
             let l = reg_ssa(fe, len)
@@ -824,7 +848,15 @@ pub fn push_region_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
                 emit_ir1(mut out, fe, "  %aw_has_~n = icmp ugt i64 ~0, 0\n  br i1 %aw_has_~n, label %aw_reg_~n, label %aw_fin_~n\naw_reg_~:", n, l)
                 emit_ir3(mut out, fe, "  call void @__blood_arena_link_drop(ptr %aw_nd_~n, i64 %aw0_~n, ptr ~0, i64 ~1, ptr nonnull @__blood_drop_slice_~2)\n  br label %aw_fin_~n\naw_fin_~:", n, ir_id("%aw_ptr_", b), l, tag)
             }
-            emit_ir3(mut out, fe, "  %aws0_~n = insertvalue { ptr, i64 } poison, ptr ~0, 0\n  ~1 = insertvalue { ptr, i64 } %aws0_~n, i64 ~2, 1\n", n, ir_id("%aw_ptr_", b), reg_ssa(fe, dst), l)
+            let sptr = pair_ptr_ty(m, fe.target, body_reg_ty(c, dst))
+            let spty = pair_ty(sptr)
+            let awp0 = ir_id("%aw_ptr_", b)
+            let awp: str = if sptr == "ptr" { awp0 } else {
+                let cn = fresh_tmp(mut fe)
+                emit_ir1(mut out, fe, "  %aw_pc_~n = addrspacecast ptr ~0 to ${sptr}\n", cn, awp0)
+                ir_id("%aw_pc_", cn)
+            }
+            emit_ir3(mut out, fe, "  %aws0_~n = insertvalue ${spty} poison, ${sptr} ~0, 0\n  ~1 = insertvalue ${spty} %aws0_~n, i64 ~2, 1\n", n, awp, reg_ssa(fe, dst), l)
         }
         BirOp.QuoteDef { dst, ref_id } => {
             let id = bir_quote_def_host_id(m, ref_id) ?? fail BodyGap { reason: "quote_def ref is not a lineage" }

@@ -22,7 +22,7 @@ priv fn emit_frame_address(mut e: Emit, mut fe: FnEmitter, target: LlvmTarget, d
             emit_ir0(mut e.out, fe, fa_ir, n)
             emit_ir1(mut e.out, fe, "  ~0 = ptrtoint ptr %fa_~n to i64\n", n, dst_ssa)
         }
-        .Wasm32 => {
+        .Wasm32 | .Amdgcn | .Spirv => {
             emit_ir1(mut e.out, fe, "  ~0 = add i64 0, 0\n", 0, dst_ssa)
         }
     }
@@ -268,7 +268,7 @@ pub fn push_scalar_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, m: BirModule, op
                         fe.traps.sites.push(decl_row("@llvm.aarch64.isb", "declare void @llvm.aarch64.isb(i32) nounwind"))
                         inst_push(mut e.out, fe, "  call void @llvm.aarch64.isb(i32 15)")
                     }
-                    .Wasm32 => ()
+                    .Wasm32 | .Amdgcn | .Spirv => ()
                 }
                 let t = llvm_ty(m, mut e.memo, ty)
                 emit_ir3(mut e.out, fe, "  ~0 = select i1 true, ~1 ~2, ~1 ~2\n", 0, d, t, s)
@@ -403,7 +403,8 @@ pub fn push_control_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, scan: CheckScan
         }
         BirOp.RtSlicePtr { dst, src } => {
             let n = fresh_tmp(mut fe)
-            emit_ir2(mut e.out, fe, "  %rtslp_~n = extractvalue { ptr, i64 } ~0, 0\n  ~1 = ptrtoint ptr %rtslp_~n to i64\n", n, reg_ssa(fe, src), reg_ssa(fe, dst))
+            let spty = pair_ty(pair_ptr_ty(m, fe.target, body_reg_ty(c, src)))
+            emit_ir2(mut e.out, fe, "  %rtslp_~n = extractvalue ${spty} ~0, 0\n  ~1 = ptrtoint ptr %rtslp_~n to i64\n", n, reg_ssa(fe, src), reg_ssa(fe, dst))
         }
         _ => fail BodyGap { reason: "control emitter received a foreign op" }
     }

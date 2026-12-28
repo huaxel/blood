@@ -342,15 +342,21 @@ pub fn push_buf_slice(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
     let nid = ir_id("", n)
     let ea = type_size_align(m, mut memo.abi, elem_ty).align
     let empty = buf_empty_symbol(mut fe, ea)
+    let sptr = slice_ptr_ty(fe.target)
+    let spty = pair_ty(sptr)
     if m.types[ty.to_u64()] is BirTypeNode.Array { elem: _, len: arr_len } {
         emit_buf_slice_bounds(mut out, mut fe, n, bounds, lo, hi, "$arr_len")
-        let res_p: str = if arr_len == 0 { empty } else {
+        let res_p0: str = if arr_len == 0 { empty } else {
             emit_unsigned_gep(mut out, fe, "%bslep_$n", "%bslepi_$n", mem_ty(m, mut memo, elem_ty), p, lo)
             "%bslep_$n"
         }
+        let res_p: str = if sptr == "ptr" { res_p0.clone() } else {
+            emit_ir1(mut out, fe, "  %bslcp_~n = addrspacecast ptr ~0 to ${sptr}", n, res_p0)
+            ir_id("%bslcp_", n)
+        }
         inst_ir3(mut out, fe, "  %bslres_l_~0 = sub i64 ~1, ~2", nid, hi, lo)
-        inst_ir2(mut out, fe, "  %bslv0_~0 = insertvalue { ptr, i64 } poison, ptr ~1, 0", nid, res_p)
-        inst_ir2(mut out, fe, "  ~0 = insertvalue { ptr, i64 } %bslv0_~1, i64 %bslres_l_~1, 1", reg_ssa(fe, dst), nid)
+        inst_ir2(mut out, fe, "  %bslv0_~0 = insertvalue ${spty} poison, ${sptr} ~1, 0", nid, res_p)
+        inst_ir2(mut out, fe, "  ~0 = insertvalue ${spty} %bslv0_~1, i64 %bslres_l_~1, 1", reg_ssa(fe, dst), nid)
         if writable { record_buf_slice_union_cap(mut out, fe, dst, res_p, "%bslres_l_$n") }
         return
     }
@@ -388,8 +394,12 @@ pub fn push_buf_slice(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
     push_ir_label_id(mut out, "bsl_done_", n)
     inst_ir3(mut out, fe, "  %bslres_p_~0 = phi ptr [ ~1, %bsl_null_~0 ], [ %bslep_~0, %~2 ]", nid, empty, pred)
     inst_ir3(mut out, fe, "  %bslres_l_~0 = sub i64 ~1, ~2", nid, hi, lo)
-    inst_ir1(mut out, fe, "  %bslv0_~0 = insertvalue { ptr, i64 } poison, ptr %bslres_p_~0, 0", nid)
-    inst_ir2(mut out, fe, "  ~0 = insertvalue { ptr, i64 } %bslv0_~1, i64 %bslres_l_~1, 1", reg_ssa(fe, dst), nid)
+    let slot_p: str = if sptr == "ptr" { "%bslres_p_$n" } else {
+        emit_ir1(mut out, fe, "  %bslcp_~n = addrspacecast ptr ~0 to ${sptr}", n, ir_id("%bslres_p_", n))
+        "%bslcp_$n"
+    }
+    inst_ir2(mut out, fe, "  %bslv0_~0 = insertvalue ${spty} poison, ${sptr} ~1, 0", nid, slot_p)
+    inst_ir2(mut out, fe, "  ~0 = insertvalue ${spty} %bslv0_~1, i64 %bslres_l_~1, 1", reg_ssa(fe, dst), nid)
     if writable { record_buf_slice_union_cap(mut out, fe, dst, "%bslres_p_$n", "%bslres_l_$n") }
 }
 

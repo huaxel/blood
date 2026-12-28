@@ -26,7 +26,14 @@ pub fn emit_crc32_ieee(mut out: str, mut fe: FnEmitter, c: FnCtx, dst: u32, crc:
     let cr = reg_ssa(fe, crc)
     let rr = reg_ssa(fe, dst)
     let callee: str = push_crc32_ieee_helpers(c.target, c.simd_isa, c.target_attrs, mut fe.traps)
-    emit_ir1(mut out, fe, "  %crc_p_~n = extractvalue { ptr, i64 } ~0, 0\n  %crc_l_~n = extractvalue { ptr, i64 } ~0, 1\n", n, dr)
+    let pptr = slice_ptr_ty(fe.target)
+    let spty = pair_ty(pptr)
+    if pptr == "ptr" {
+        emit_ir1(mut out, fe, "  %crc_p_~n = extractvalue ${spty} ~0, 0\n", n, dr)
+    } else {
+        emit_ir1(mut out, fe, "  %crc_p0_~n = extractvalue ${spty} ~0, 0\n  %crc_p_~n = addrspacecast ${pptr} %crc_p0_~n to ptr\n", n, dr)
+    }
+    emit_ir1(mut out, fe, "  %crc_l_~n = extractvalue ${spty} ~0, 1\n", n, dr)
     if fe.monotonic_contracts && !(fe.steps is StepCount.Off) {
         emit_ir0(mut out, fe, "  call fastcc void @__blood_step_n(i64 %crc_l_~n)\n", n)
     }

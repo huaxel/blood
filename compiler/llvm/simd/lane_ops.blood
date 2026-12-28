@@ -22,17 +22,16 @@ priv fn emit_lane_load(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, kind: La
     let Option.Some(d) = dst else { fail BodyGap { reason: msg } }
     let n = fresh_tmp(mut fe)
     let sreg = reg_ssa(fe, args[0]); let at = reg_ssa(fe, args[1])
-    emit_ir2(mut out, fe, "  %~0_p0_~n = extractvalue { ptr, i64 } ~1, 0\n", n, pfx, sreg)
+    let pptr = pair_ptr_ty(ctx.m, fe.target, body_reg_ty(ctx.c, args[0]))
+    let spty = pair_ty(pptr)
+    emit_ir2(mut out, fe, "  %~0_p0_~n = extractvalue ${spty} ~1, 0\n", n, pfx, sreg)
     if !bounds_trap_free(ctx.bounds, fe.bounds) {
-        emit_ir2(mut out, fe, "  %~0_len_~n = extractvalue { ptr, i64 } ~1, 1\n", n, pfx, sreg)
+        emit_ir2(mut out, fe, "  %~0_len_~n = extractvalue ${spty} ~1, 1\n", n, pfx, sreg)
         emit_span_check(mut out, mut fe, at, span_n, "%${pfx}_len_$n")
     }
-    if is_raw {
-        emit_unsigned_gep(mut out, fe, ir_id("%${pfx}_p_", n), ir_id("%${pfx}_pi_", n), "i8", ir_id("%${pfx}_p0_", n), at)
-    } else {
-        emit_unsigned_gep(mut out, fe, ir_id("%${pfx}_p_", n), ir_id("%${pfx}_pi_", n), ctx.t, ir_id("%${pfx}_p0_", n), at)
-    }
-    emit_ir3(mut out, fe, "  %~0_v_~n = load ~1, ptr %~0_p_~n, align ~2\n", n, pfx, ctx.vt, al_s)
+    let elem_ll: str = if is_raw { "i8" } else { "${ctx.t}" }
+    emit_slice_elem_gep(mut out, ir_id("%${pfx}_p_", n), ir_id("%${pfx}_pi_", n), fe, elem_ll, ir_id("%${pfx}_p0_", n), at)
+    emit_ir3(mut out, fe, "  %~0_v_~n = load ~1, ${pptr} %~0_p_~n, align ~2\n", n, pfx, ctx.vt, al_s)
     if is_raw && ctx.parts.bool_lane {
         let bt = lane_ty_text("<", ">", "i1", ctx.parts.width)
         emit_ir1(mut out, fe, "  %lld_b_~n = icmp ne ~0 %lld_v_~n, zeroinitializer\n", n, ctx.vt)
@@ -52,12 +51,10 @@ priv fn emit_lane_store(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, mut mem
     if !bounds_trap_free(ctx.bounds, fe.bounds) { emit_span_check(mut out, mut fe, at, span_n, len) }
     let vv = load_lane_value(mut out, mut fe, ctx.c.f, args[0], ctx.vt, ctx.al)
     let n = fresh_tmp(mut fe)
-    if is_raw {
-        emit_unsigned_gep(mut out, fe, ir_id("%${pfx}_p_", n), ir_id("%${pfx}_pi_", n), "i8", base, at)
-    } else {
-        emit_unsigned_gep(mut out, fe, ir_id("%${pfx}_p_", n), ir_id("%${pfx}_pi_", n), ctx.t, base, at)
-    }
-    emit_ir4(mut out, fe, "  store ~0 ~1, ptr %~2_p_~n, align ~3\n", n, ctx.vt, vv, pfx, al_s)
+    let pptr = pair_ptr_ty(ctx.m, fe.target, place_type(ctx.c.f, p))
+    let elem_ll: str = if is_raw { "i8" } else { "${ctx.t}" }
+    emit_slice_elem_gep(mut out, ir_id("%${pfx}_p_", n), ir_id("%${pfx}_pi_", n), fe, elem_ll, base, at)
+    emit_ir4(mut out, fe, "  store ~0 ~1, ${pptr} %~2_p_~n, align ~3\n", n, ctx.vt, vv, pfx, al_s)
 }
 
 /// Lowers `LaneOpKind.FromBitmask` to `trunc` (for `w < 32`), `bitcast iW to <W x i1>`, and

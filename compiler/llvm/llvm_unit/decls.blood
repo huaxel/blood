@@ -3,7 +3,7 @@
 namespace compiler;
 
 pub fn push_fn_declare(mut out: str, m: BirModule, mut memo: EmitMemo, abi: FnAbi, return_type: u32, sym: str, cold: bool) {
-    out.push(ir_fn_decl(IrFnDef { ret: render_ret_signature(m, return_type, abi.ret), cold, ..ir_fn_head(abi, llvm_sret_ty(m, mut memo, abi.ret), sym, IrLinkage.Hidden, "", "") }))
+    out.push(ir_fn_decl(IrFnDef { ret: render_ret_signature(m, return_type, abi.ret, slice_ptr_ty(memo.target)), cold, ..ir_fn_head(abi, llvm_sret_ty(m, mut memo, abi.ret), sym, IrLinkage.Hidden, "", "", slice_ptr_ty(memo.target)) }))
 }
 
 priv const DEDUP_SET_THRESHOLD: u64 = 8u64
@@ -533,7 +533,7 @@ priv fn layout_glue_group_fresh(m: BirModule, mut memo: EmitMemo, glue: Vec<u32>
             if closures.len() == 1 && !cached_hit {
                 write_closure_helpers(mut one, m, mut memo, glue, code, cg)?
             } else {
-                let checked = validate_closure_glue(m, mut memo.abi, code, cg, mut checked_ids, mut checked_spill)?
+                let checked = validate_closure_glue(m, mut memo.abi, memo.target, code, cg, mut checked_ids, mut checked_spill)?
                 write_closure_helpers_checked(mut one, m, mut memo, glue, code, cg, move checked)?
             }
             Option.None
@@ -651,8 +651,8 @@ priv fn push_unit_callee_decl_rows(mut rows: Vec<EmitRow>, m: BirModule, mut mem
         // summary (`m.callee_effects`), so the declaration states both as the definition does.
         let effect = m.callee_effects.lookup(k) ?? FnEffect {}
         let attrs = render_effect_attrs(effect)
-        let callee_ret = render_ret_signature(m, m.functions[row].function.return_type, abi.ret)
-        rows.push(decl_row(sym, ir_fn_decl(IrFnDef { ret: callee_ret, cold: m.functions[row].function.cold, decl_attrs: attrs, ..ir_fn_head(abi, llvm_sret_ty(m, mut memo, abi.ret), sym, IrLinkage.Hidden, "", "") })))
+        let callee_ret = render_ret_signature(m, m.functions[row].function.return_type, abi.ret, slice_ptr_ty(memo.target))
+        rows.push(decl_row(sym, ir_fn_decl(IrFnDef { ret: callee_ret, cold: m.functions[row].function.cold, decl_attrs: attrs, ..ir_fn_head(abi, llvm_sret_ty(m, mut memo, abi.ret), sym, IrLinkage.Hidden, "", "", slice_ptr_ty(memo.target)) })))
     }
 }
 

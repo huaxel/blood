@@ -174,12 +174,15 @@ priv fn word_class_ty(w: WordClass) -> str {
 }
 
 /// The only conversion from a direct ABI value to an LLVM register type.
-pub fn llvm_value_ty(value: AbiValue) -> str {
+pub fn pair_ty(ptr_ty: str) -> str { "{ ${ptr_ty}, i64 }" }
+
+pub fn llvm_value_ty(value: AbiValue, slice_pt: str = "ptr") -> str {
     match value {
         AbiValue.Bool => "i1"
         AbiValue.Scalar { scalar } => llvm_scalar(scalar)
         AbiValue.Pointer => "ptr"
-        AbiValue.Slice => "{ ptr, i64 }"
+        AbiValue.Slice => pair_ty(slice_pt)
+        AbiValue.StrPair => "{ ptr, i64 }"
         AbiValue.Function => "{ ptr, ptr }"
         AbiValue.Handle => handle_ty()
         AbiValue.Str32 => str_handle_ty(PtrWidth.B32)
@@ -269,8 +272,8 @@ pub fn push_simd_mem_ty(mut out: str, lane: BirScalar, width: u32) {
 /// clang 18 (the host `clang` on Linux) does not parse the flag; `!range` says the same.
 /// Optional `alias_md` (matching `FnEmitter.active_alias_md`, e.g. `", !alias.scope !5"`) is
 /// appended verbatim to the `load` instruction (not the `trunc`).
-pub fn push_bool_load(mut out: str, fe: FnEmitter, dst: str, ptr: str, align: u64, alias_md: str = "") {
-    out.push("  "); out.push(dst); out.push(".b8 = load i8, ptr "); out.push(ptr); out.push(", align "); out.push_u64(align); out.push(", !range !{i8 0, i8 2}, !noundef !{}")
+pub fn push_bool_load(mut out: str, fe: FnEmitter, dst: str, ptr: str, align: u64, alias_md: str = "", ptr_ty: str = "ptr") {
+    out.push("  "); out.push(dst); out.push(".b8 = load i8, "); out.push(ptr_ty); out.push(" "); out.push(ptr); out.push(", align "); out.push_u64(align); out.push(", !range !{i8 0, i8 2}, !noundef !{}")
     if alias_md.len() > 0u64 { out.push(alias_md) }
     push_inst_end(mut out, fe)
     inst_ir1(mut out, fe, "  ~0 = trunc i8 ~0.b8 to i1", dst)
@@ -279,12 +282,12 @@ pub fn push_bool_load(mut out: str, fe: FnEmitter, dst: str, ptr: str, align: u6
 /// The store of the `i1` register value `val` into a `bool` held in memory at `ptr`: all
 /// eight bits, zero-extended. Optional `alias_md` (matching `FnEmitter.active_alias_md`, e.g.
 /// `", !alias.scope !5"`) is appended verbatim to the `store` instruction (not the `zext`).
-pub fn push_bool_store(mut out: str, fe: FnEmitter, val: str, ptr: str, align: u64, tmp: str, alias_md: str = "") {
+pub fn push_bool_store(mut out: str, fe: FnEmitter, val: str, ptr: str, align: u64, tmp: str, alias_md: str = "", ptr_ty: str = "ptr") {
     inst_ir2(mut out, fe, "  ~0 = zext i1 ~1 to i8", tmp, val)
     if alias_md.len() == 0u64 {
-        push_ir_store(mut out, fe, "i8", tmp, ptr, align)
+        push_ir_store(mut out, fe, "i8", tmp, ptr, align, ptr_ty)
     } else {
-        out.push("  store i8 "); out.push(tmp); out.push(", ptr "); out.push(ptr); out.push(", align "); out.push_u64(align); out.push(alias_md)
+        out.push("  store i8 "); out.push(tmp); out.push(", "); out.push(ptr_ty); out.push(" "); out.push(ptr); out.push(", align "); out.push_u64(align); out.push(alias_md)
         push_inst_end(mut out, fe)
     }
 }
@@ -493,12 +496,12 @@ pub fn push_llvm_ty(mut out: str, m: BirModule, mut memo: EmitMemo, ty: u32) {
         }
         BirTypeNode.Array { elem, len } => { out.push("["); out.push_u64(len.to_u64()); out.push(" x "); push_mem_ty(mut out, m, mut memo, elem); out.push("]") }
         BirTypeNode.Simd { lane, width } => push_simd_mem_ty(mut out, lane, width)
-        BirTypeNode.Slice { elem: _ } => out.push("{ ptr, i64 }")
+        BirTypeNode.Slice { elem: _ } => out.push(pair_ty(slice_ptr_ty(memo.target)))
         BirTypeNode.Str => out.push(str_handle_ty(memo.abi.ptr))
         BirTypeNode.Buf { elem: _ } => out.push(handle_ty())
         BirTypeNode.Fn { params: _, ret: _ } | BirTypeNode.Closure { params: _, ret: _ } => out.push("{ ptr, ptr }")
         BirTypeNode.View { elem } | BirTypeNode.Mut { elem } => if view_is_pair(m, elem) {
-            out.push("{ ptr, i64 }")
+            out.push(pair_ty(pair_ptr_ty(m, memo.target, ty)))
         } else {
             out.push("ptr")
         }
@@ -604,6 +607,73 @@ pub fn coerced_align(m: BirModule, mut memo: AbiMemo, ty: u32) -> u64 {
     if al > 8 { al } else { 8 }
 }
 
+/// The LLVM pointer spelling for slice data on `target`: Vulkan logical SPIR-V uses the
+/// StorageBuffer address space (11); other targets keep generic pointers.
+pub fn slice_ptr_ty(target: LlvmTarget) -> str {
+    if target_is_spirv(target) { "ptr addrspace(11)" } else { "ptr" }
+}
+
+/// The fixed array length a Vulkan storage buffer is wrapped in for slices: one fixed array
+/// inside the runtime array lets OpAccessChain index elements from an array-typed pointer
+/// without OpPtrAccessChain, and 2^32-1 elements covers every Vulkan storage buffer range.
+pub const SPIRV_SLICE_ARRAY_LEN: u64 = 4294967295u64
+
+pub fn spirv_slice_buf_ty(elem_ll: str) -> str {
+    "target(\"spirv.VulkanBuffer\", [0 x [${SPIRV_SLICE_ARRAY_LEN} x ${elem_ll}]], 12, 1)"
+}
+
+pub fn spirv_slice_buf_suffix(elem_ll: str) -> str fails { BodyGap } {
+    let m = try { spirv_llvm_type_mangle(elem_ll)? } catch { BodyGap { reason } => fail BodyGap { reason } }
+    "tspirv.VulkanBuffer_a0a${SPIRV_SLICE_ARRAY_LEN}${m}_12_1t"
+}
+
+pub fn spirv_llvm_type_mangle(ty: str) -> str fails { BodyGap } {
+    if ty == "float" { return "f32" }
+    if ty == "double" { return "f64" }
+    if ty == "half" { return "f16" }
+    if ty == "bfloat" { return "bf16" }
+    if ty == "ptr" { return "p0" }
+    if ty.starts_with("i") {
+        let ok = for i in 1u64..ty.len() {
+            let b = ty.byte(i)
+            if b < 48u8 || b > 57u8 { break false }
+        } else { true }
+        if ok && ty.len() > 1u64 { return ty.clone() }
+    }
+    if ty.starts_with("%") { return "s_${ty[1u64..ty.len()]}s" }
+    if ty.starts_with("ptr addrspace(") {
+        let at = std.text.find_byte_in(ty, 0u64, ty.len(), 40u8)
+        let digits = ""
+        for i in at + 1u64..ty.len() {
+            let b = ty.byte(i)
+            if b >= 48u8 && b <= 57u8 { digits.push_u64((b - 48u8).to_u64()); continue }
+            break
+        }
+        if digits.len() > 0u64 { return "p${digits}" }
+    }
+    if ty.starts_with("[") || ty.starts_with("<") {
+        let close: u8 = if ty.starts_with("[") { 93u8 } else { 62u8 }
+        let x = std.text.find_byte_in(ty, 1u64, ty.len(), 120u8)
+        if x < ty.len() && x + 1u64 < ty.len() && ty.byte(x + 1u64) == 32u8 {
+            let n = ty[1u64..x]
+            let elem = ty[x + 2u64..ty.len() - 1u64].clone()
+            let m = try { spirv_llvm_type_mangle(elem)? } catch { BodyGap { reason } => fail BodyGap { reason } }
+            return if close == 93u8 { "a${n}${m}" } else { "v${n}${m}" }
+        }
+    }
+    fail BodyGap { reason: "SPIR-V slice element type has no LLVM type mangling: ${ty}" }
+}
+
+/// The pointer spelling of the `{ ptr, i64 }` pair a pair-value type holds: slice data lives in
+/// the target's slice address space, while a `view str` pair stays in generic memory.
+pub fn pair_ptr_ty(m: BirModule, target: LlvmTarget, ty: u32) -> str {
+    match m.types[ty.to_u64()] {
+        BirTypeNode.Slice { .. } => slice_ptr_ty(target)
+        BirTypeNode.View { elem } | BirTypeNode.Mut { elem } => if m.types[elem.to_u64()] is BirTypeNode.Slice { .. } { slice_ptr_ty(target) } else { "ptr" }
+        _ => "ptr"
+    }
+}
+
 /// The LLVM return type and parameter types of a definition with this ABI, `sret` pointer first,
 /// before any caller-site arguments.
 pub struct Signature {
@@ -611,16 +681,16 @@ pub struct Signature {
     params: Vec<str>
 }
 
-pub fn llvm_signature(abi: FnAbi) -> Signature {
+pub fn llvm_signature(abi: FnAbi, slice_pt: str = "ptr") -> Signature {
     let params: Vec<str> = Vec.new();
     if abi.ret is RetAbi.Sret { params.push("ptr") }
-    let ret: str = render_ret_abi(abi.ret)
+    let ret: str = render_ret_abi(abi.ret, slice_pt)
     for i in 0..abi.params.len() {
         match abi.params[i] {
-            ParamAbi.Scalar { value } => params.push(llvm_value_ty(value))
+            ParamAbi.Scalar { value } => params.push(llvm_value_ty(value, slice_pt))
             ParamAbi.Coerced => params.push(WORD_PAIR_TY.clone())
             ParamAbi.AggregateByMovePtr { .. } | ParamAbi.RefPtr { .. } => params.push("ptr")
-            ParamAbi.UnpackedSlice { .. } => { params.push("ptr"); params.push("i64") }
+            ParamAbi.UnpackedSlice { text, .. } => { params.push(if text { "ptr" } else { slice_pt.clone() }); params.push("i64") }
         }
     };
     Signature { ret, params }
@@ -891,9 +961,9 @@ pub fn render_sret_arg(ty: str, align: u64, access: SretAccess, value: str) -> s
     render_sret_sized(ty, 0, align, access, value)
 }
 
-pub fn render_ret_abi(ret: RetAbi) -> str {
+pub fn render_ret_abi(ret: RetAbi, slice_pt: str = "ptr") -> str {
     match ret {
-        RetAbi.Scalar { value } => llvm_value_ty(value)
+        RetAbi.Scalar { value } => llvm_value_ty(value, slice_pt)
         RetAbi.Coerced => WORD_PAIR_TY.clone()
         RetAbi.Sret { .. } => "void"
     }
@@ -920,8 +990,8 @@ pub fn ret_noundef(m: BirModule, return_type: u32, ret: RetAbi) -> bool {
 
 /// The return a definition or declaration states: [[render_ret_abi]]'s type, with `noundef` in
 /// front when [[compiler.ret_noundef]] holds. `ret` and `call` instructions spell the bare type.
-pub fn render_ret_signature(m: BirModule, return_type: u32, ret: RetAbi) -> str {
-    let ty = render_ret_abi(ret)
+pub fn render_ret_signature(m: BirModule, return_type: u32, ret: RetAbi, slice_pt: str = "ptr") -> str {
+    let ty = render_ret_abi(ret, slice_pt)
     if ret_noundef(m, return_type, ret) { "noundef $ty" } else { ty }
 }
 
@@ -939,22 +1009,23 @@ pub fn ptr_alias_of(pa: ParamAbi) -> PtrAlias {
 /// The spelling of a parameter at `site`, with `alias` overriding the `noalias` its `ParamAbi`
 /// states: a signature writes the callee's own promise, and a call site writes what
 /// [[compiler.call_arg_alias]] proved about that call's arguments.
-pub fn render_param_aliased(pa: ParamAbi, site: AbiSite, alias: PtrAlias, escape: PtrEscape) -> str {
+pub fn render_param_aliased(pa: ParamAbi, site: AbiSite, alias: PtrAlias, escape: PtrEscape, slice_ptr_ty: str = "ptr") -> str {
     match pa {
         ParamAbi.Scalar { value } => {
-            let ty = llvm_value_ty(value)
+            let ty = llvm_value_ty(value, slice_ptr_ty)
             if site is AbiSite.Signature && noundef_value(value) { "$ty noundef" } else { ty }
         }
         ParamAbi.Coerced => "{ i64, i64 }"
         ParamAbi.AggregateByMovePtr { size, align, .. } => ref_ptr_attrs(align, RefAccess.ExclusiveMut, alias, size, escape, site)
         ParamAbi.RefPtr { align, access, size, .. } => ref_ptr_attrs(align, access, alias, size, escape, site)
-        ParamAbi.UnpackedSlice { elem_align, access, .. } => {
+        ParamAbi.UnpackedSlice { elem_align, access, text, .. } => {
             let (ref_access, slice_escape): (RefAccess, PtrEscape) = match access {
                 SliceAccess.Read => (RefAccess.Read, escape)
                 SliceAccess.ReadInteriorMut => (RefAccess.SharedInteriorMut, PtrEscape.May)
             }
+            let ptr_ty = if text { "ptr" } else { slice_ptr_ty.clone() }
             // A zero-length slice may legally pass null (empty `[]`, empty `str`, C `(NULL, 0)`), so no `nonnull`.
-            ptr_param_attrs(elem_align, ref_access, alias, 0u64, slice_escape, site, PtrNullability.Nullable)
+            ptr_param_attrs(elem_align, ref_access, alias, 0u64, slice_escape, site, PtrNullability.Nullable, ptr_ty)
         }
     }
 }
@@ -966,8 +1037,8 @@ priv const READONLY_DEREF_LIMIT: u64 = 64
 @derive(Copy)
 priv enum PtrNullability { NonNull, Nullable }
 
-priv fn ptr_param_attrs(align: u64, access: RefAccess, alias: PtrAlias, size: u64, escape: PtrEscape, site: AbiSite, nullability: PtrNullability) -> str {
-    let out: str = "ptr"
+priv fn ptr_param_attrs(align: u64, access: RefAccess, alias: PtrAlias, size: u64, escape: PtrEscape, site: AbiSite, nullability: PtrNullability, ptr_ty: str = "ptr") -> str {
+    let out: str = ptr_ty.clone()
     if alias is PtrAlias.NoAlias { out.push(" noalias") }
     if nullability is PtrNullability.NonNull { out.push(" nonnull") }
     if !access.is_writable() { out.push(" readonly") }
@@ -992,10 +1063,10 @@ pub fn ref_ptr_attrs(align: u64, access: RefAccess, alias: PtrAlias, size: u64, 
 /// `noalias` is enforced on both the callee signature
 /// and the call site, so `PtrAlias.Shared` only omits a call-site annotation; it never revokes a
 /// `noalias` attribute declared on the callee's own signature.
-pub fn render_call_param(pa: ParamAbi, alias: PtrAlias) -> str { render_param_aliased(pa, AbiSite.Call, alias, PtrEscape.May) }
+pub fn render_call_param(pa: ParamAbi, alias: PtrAlias, slice_ptr_ty: str = "ptr") -> str { render_param_aliased(pa, AbiSite.Call, alias, PtrEscape.May, slice_ptr_ty) }
 
-pub fn render_param_abi(mut args: Vec<str>, pa: ParamAbi, site: AbiSite, escape: PtrEscape, value: str, len: str) {
-    args.push(render_operand(render_param_aliased(pa, site, ptr_alias_of(pa), escape), value))
+pub fn render_param_abi(mut args: Vec<str>, pa: ParamAbi, site: AbiSite, escape: PtrEscape, value: str, len: str, slice_ptr_ty: str = "ptr") {
+    args.push(render_operand(render_param_aliased(pa, site, ptr_alias_of(pa), escape, slice_ptr_ty), value))
     if pa is ParamAbi.UnpackedSlice {
         let len_ty = match site { AbiSite.Signature => "i64 noundef", AbiSite.Call => "i64" }
         args.push(render_operand(len_ty, len))
@@ -1010,7 +1081,7 @@ pub fn escape_at(abi: FnAbi, i: u64) -> PtrEscape { if i < abi.escape.len() { ab
 
 /// Renders `abi`'s full parameter/argument list (`sret`, params, and optional `caller_site`)
 /// for either a signature (`.Signature`) or a direct forwarding call site (`.Call`).
-priv fn render_abi_params_at(abi: FnAbi, names: AbiNames, site: AbiSite, sret_ty: str) -> Vec<str> {
+priv fn render_abi_params_at(abi: FnAbi, names: AbiNames, site: AbiSite, sret_ty: str, slice_ptr_ty: str = "ptr") -> Vec<str> {
     let args: Vec<str> = []
     let sret = match names { .Omitted => "", .Definition => "%__sret" }
     if abi.ret is .Sret { size, align, .. } {
@@ -1024,7 +1095,7 @@ priv fn render_abi_params_at(abi: FnAbi, names: AbiNames, site: AbiSite, sret_ty
         }
         let len = match names { .Omitted => "", .Definition => "%arg_${i}_len" }
         let esc: PtrEscape = match site { .Signature => escape_at(abi, i), .Call => .May }
-        render_param_abi(mut args, pa, site, esc, value, len)
+        render_param_abi(mut args, pa, site, esc, value, len, slice_ptr_ty)
     }
     if abi.caller_site {
         match names {
@@ -1038,8 +1109,8 @@ priv fn render_abi_params_at(abi: FnAbi, names: AbiNames, site: AbiSite, sret_ty
     args
 }
 
-pub fn render_abi_params(abi: FnAbi, names: AbiNames, sret_ty: str) -> Vec<str> {
-    render_abi_params_at(abi, names, .Signature, sret_ty)
+pub fn render_abi_params(abi: FnAbi, names: AbiNames, sret_ty: str, slice_ptr_ty: str = "ptr") -> Vec<str> {
+    render_abi_params_at(abi, names, .Signature, sret_ty, slice_ptr_ty)
 }
 
 /// The symbol a function, const or closure def links under. The caller names the role it reads,

@@ -189,7 +189,13 @@ priv fn emit_rt_slice_from_parts(mut out: str, mut fe: FnEmitter, m: BirModule, 
         }
     }
     emit_ir2(mut out, fe, "  br i1 ~0, label %rsl_trap_~n, label %rsl_ok_~n~T\nrsl_trap_~:  call void @llvm.trap()\n  unreachable\nrsl_ok_~:  %rslraw_~n = inttoptr i64 ~1 to ptr\n  br label %rsl_done_~n\n", n, bad, dv)
-    emit_ir3(mut out, fe, "rsl_done_~:  %rslp_~n = phi ptr [ ~0, %rsl_empty_~n ], [ %rslraw_~n, %rsl_ok_~n ]\n  %rslv0_~n = insertvalue { ptr, i64 } poison, ptr %rslp_~n, 0\n  ~1 = insertvalue { ptr, i64 } %rslv0_~n, i64 ~2, 1\n", n, empty, d, lv)
+    let sptr = slice_ptr_ty(fe.target)
+    let spty = pair_ty(sptr)
+    if sptr == "ptr" {
+        emit_ir3(mut out, fe, "rsl_done_~:  %rslp_~n = phi ptr [ ~0, %rsl_empty_~n ], [ %rslraw_~n, %rsl_ok_~n ]\n  %rslv0_~n = insertvalue { ptr, i64 } poison, ptr %rslp_~n, 0\n  ~1 = insertvalue { ptr, i64 } %rslv0_~n, i64 ~2, 1\n", n, empty, d, lv)
+    } else {
+        emit_ir3(mut out, fe, "rsl_done_~:  %rsle_~n = addrspacecast ptr ~0 to ${sptr}\n  %rsla_~n = addrspacecast ptr %rslraw_~n to ${sptr}\n  %rslp_~n = phi ${sptr} [ %rsle_~n, %rsl_empty_~n ], [ %rsla_~n, %rsl_ok_~n ]\n  %rslv0_~n = insertvalue ${spty} poison, ${sptr} %rslp_~n, 0\n  ~1 = insertvalue ${spty} %rslv0_~n, i64 ~2, 1\n", n, empty, d, lv)
+    }
 }
 
 /// Validates and lowers `BirOp.RtBufFromParts` (`{ ptr, i64, i64 }`): rejects `len > cap`,
@@ -450,7 +456,8 @@ pub fn push_runtime_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
             if m.types[ty.to_u64()] is BirTypeNode.View { elem } {
                 if view_is_pair(m, elem) {
                     let n = fresh_tmp(mut fe)
-                    emit_ir2(mut out, fe, "  %clp_~n = inttoptr i64 ~0 to ptr\n  ~1 = load { ptr, i64 }, ptr %clp_~n, align 8\n", n, reg_ssa(fe, addr), reg_ssa(fe, dst))
+                    let spty = pair_ty(pair_ptr_ty(m, fe.target, ty))
+                    emit_ir2(mut out, fe, "  %clp_~n = inttoptr i64 ~0 to ptr\n  ~1 = load ${spty}, ptr %clp_~n, align 8\n", n, reg_ssa(fe, addr), reg_ssa(fe, dst))
                 } else { emit_ir2(mut out, fe, "  ~0 = inttoptr i64 ~1 to ptr\n", 0, reg_ssa(fe, dst), reg_ssa(fe, addr)) }
                 return
             }
@@ -677,7 +684,7 @@ priv fn volatile_width_ok(arch: TargetArch, w: AtomWidth) -> bool {
     match w {
         .U8 | .U16 | .U32 => true
         .U64 => match arch {
-            .Aarch64 | .X86_64 | .Wasm32 => true
+            .Aarch64 | .X86_64 | .Wasm32 | .Amdgcn | .Spirv => true
         }
     }
 }

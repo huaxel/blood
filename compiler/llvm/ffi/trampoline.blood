@@ -124,7 +124,7 @@ pub fn tramp_abi_value_bytes(value: AbiValue, ptr: PtrWidth) -> u64 fails { Body
         AbiValue.Scalar { scalar } => scalar_layout(scalar).size
         AbiValue.Pointer => ptr_bytes(ptr)
         // `{ ptr, i64 }` and `{ ptr, i64, i64 }` carry 4 bytes of padding before `i64` on B32.
-        AbiValue.Slice => 16u64
+        AbiValue.Slice | AbiValue.StrPair => 16u64
         AbiValue.Function => 2u64 * ptr_bytes(ptr)
         AbiValue.Handle => 24u64
         // `{ ptr, i32, i64, i64 }` is 24 B on B32 and 32 B on B64 (4 B padding after `i32`).

@@ -867,7 +867,7 @@ pub fn push_return_epilogue(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirMod
     let value: str = ""
     match c.abi.ret {
         RetAbi.Coerced => { value = push_ret_phi(mut out, mut fe, WORD_PAIR_TY, ret) }
-        RetAbi.Scalar { value: av } => { let llvm_ty = llvm_value_ty(av); value = push_ret_phi(mut out, mut fe, llvm_ty, ret) }
+        RetAbi.Scalar { value: av } => { let llvm_ty = llvm_value_ty(av, slice_ptr_ty(fe.target)); value = push_ret_phi(mut out, mut fe, llvm_ty, ret) }
         RetAbi.Sret { .. } => ()
     }
     let st: Vec<SlotState> = Vec.new()
@@ -877,7 +877,7 @@ pub fn push_return_epilogue(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirMod
     cleanup_slots(mut out, mut fe, c, m, mut memo)?
     match c.abi.ret {
         RetAbi.Coerced => inst_ir1(mut out, fe, "  ret { i64, i64 } ~0", value)
-        RetAbi.Scalar { value: av } => { let llvm_ty = llvm_value_ty(av); inst_ir2(mut out, fe, "  ret ~0 ~1", llvm_ty, value) }
+        RetAbi.Scalar { value: av } => { let llvm_ty = llvm_value_ty(av, slice_ptr_ty(fe.target)); inst_ir2(mut out, fe, "  ret ~0 ~1", llvm_ty, value) }
         RetAbi.Sret { .. } => inst_push(mut out, fe, "  ret void")
     }
 }

@@ -144,6 +144,7 @@ pub enum AbiValue {
     Scalar { scalar: BirScalar },
     Pointer,
     Slice,
+    StrPair,
     Function,
     Handle,
     Str32,
@@ -160,7 +161,7 @@ pub fn direct_value(m: BirModule, ptr: PtrWidth, ty: u32) -> Option<AbiValue> {
         BirTypeNode.Str => if ptr == PtrWidth.B32 { AbiValue.Str32 } else { AbiValue.Handle }
         BirTypeNode.Buf { .. } => AbiValue.Handle
         BirTypeNode.Fn { .. } | BirTypeNode.Closure { .. } => AbiValue.Function
-        BirTypeNode.View { elem } | BirTypeNode.Mut { elem } => if view_is_pair(m, elem) { AbiValue.Slice } else { AbiValue.Pointer }
+        BirTypeNode.View { elem } | BirTypeNode.Mut { elem } => if m.types[elem.to_u64()] is BirTypeNode.Str { AbiValue.StrPair } else if view_is_pair(m, elem) { AbiValue.Slice } else { AbiValue.Pointer }
         BirTypeNode.RuntimeCell { .. } => AbiValue.Pointer
         BirTypeNode.Struct { .. } | BirTypeNode.Tuple { .. } | BirTypeNode.Array { .. }
         | BirTypeNode.Simd { .. } | BirTypeNode.Enum { .. } => return Option<AbiValue>.None
@@ -178,7 +179,7 @@ pub fn native_registers(value: AbiValue) -> Option<RegShape> {
         AbiValue.Scalar { scalar: BirScalar.F16 } | AbiValue.Str32 => return Option<RegShape>.None
         AbiValue.Scalar { scalar } => if is_float(scalar) { RegShape.Float } else { RegShape.Int }
         AbiValue.Bool | AbiValue.Pointer => RegShape.Int
-        AbiValue.Slice | AbiValue.Function => RegShape.Words { n: 2 }
+        AbiValue.Slice | AbiValue.StrPair | AbiValue.Function => RegShape.Words { n: 2 }
         AbiValue.Handle => RegShape.Words { n: 3 }
         AbiValue.Words { lanes } => {
             for lane in lanes {
@@ -235,7 +236,7 @@ pub enum ParamAbi {
     /// `0` is a zero-sized element, whose length counts no bytes: every slice producer still
     /// enforces `len < [[compiler.CAP_LIMIT]]`, so both 64-bit and 32-bit targets cap its bound
     /// at `CAP_LIMIT - 1` (not `i64::MAX`, and not `u32::MAX` on 32-bit targets).
-    UnpackedSlice { elem_align: u64, access: SliceAccess = SliceAccess.Read, elem_size: u64 = 0 }
+    UnpackedSlice { elem_align: u64, access: SliceAccess = SliceAccess.Read, elem_size: u64 = 0, text: bool = false }
     /// Read or `mut` reference passed as one pointer to the caller's place, with `readonly` and
     /// `noalias` derived from `access` ([[compiler.RefAccess]]). The alignment is the parameter
     /// type's own layout, because the pointer addresses a place of exactly that type: a `u8` field
@@ -1387,14 +1388,14 @@ pub fn param_abi(m: BirModule, mut memo: AbiMemo, ty: u32, convention: ParamConv
                 }
                 BirTypeNode.View { elem } => if view_is_pair(m, elem) {
                     // A `view str` names bytes, so its element is one; a `view [T]` names `T`.
-                    let (ea, es, im): (u64, u64, bool) = match m.types[elem.to_u64()] {
+                    let (ea, es, im, text): (u64, u64, bool, bool) = match m.types[elem.to_u64()] {
                         BirTypeNode.Slice { elem: inner } => {
                             let sa: TypeLayout = type_size_align(m, mut memo, inner)
-                            (sa.align, sa.size, inline_interior_mut_in(m, mut memo, inner))
+                            (sa.align, sa.size, inline_interior_mut_in(m, mut memo, inner), false)
                         }
-                        _ => (1, 1, false)
+                        _ => (1, 1, false, true)
                     }
-                    ParamAbi.UnpackedSlice { elem_align: ea, access: if im { SliceAccess.ReadInteriorMut } else { SliceAccess.Read }, elem_size: es }
+                    ParamAbi.UnpackedSlice { elem_align: ea, access: if im { SliceAccess.ReadInteriorMut } else { SliceAccess.Read }, elem_size: es, text }
                 } else {
                     let sa: TypeLayout = type_size_align(m, mut memo, elem)
                     ParamAbi.RefPtr { align: sa.align, access: if inline_interior_mut_in(m, mut memo, elem) { RefAccess.SharedInteriorMut } else { RefAccess.Read }, via: RefVia.ThinView, size: sa.size }

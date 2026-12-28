@@ -354,7 +354,7 @@ priv fn emit_unit_body_in(
         .None => emit_function(mut e, mut run, m)?
     }
     if eff_mask != 0 { body_def.attr_group = 16 + eff_mask }
-    let ret_sig = render_ret_signature(m, run.ctx.f.return_type, run.ctx.abi.ret)
+    let ret_sig = render_ret_signature(m, run.ctx.f.return_type, run.ctx.abi.ret, slice_ptr_ty(target))
     let bodies: Vec<EmitRow> = []
     let clmul_attr = push_clmul_unit_bodies(
         mut e, mut run, m, move body_def, ret_sig, run_linkage,
@@ -443,7 +443,7 @@ priv fn emit_unit_body_in(
         refs, strings, bodies, glue, helpers, ops: all_ops,
         leaf_defs, own_ops_len, clmul_attr,
     }
-    let em = finish_fn_unit_in(input, m, mut e, mut render, native_checks)?
+    let em = finish_fn_unit_in(input, m, mut e, mut render, native_checks, run.ctx.f.params)?
     for key in move fresh_glue { shard_glue.insert(move key); () }
     em
 }
@@ -535,7 +535,7 @@ priv fn entry_test_result(m: BirModule, mut memo: EmitMemo, f: BirFunction) -> E
                 let nt = niche_tag(l, tag, fen.variants.len())?
                 return match ret {
                     RetAbi.Scalar { value: av } =>
-                        EntryTestResult.FallibleNiche { tag: nt, words: llvm_value_ty(av) }
+                        EntryTestResult.FallibleNiche { tag: nt, words: llvm_value_ty(av, slice_ptr_ty(memo.target)) }
                     RetAbi.Sret { ty, .. } => {
                         let frame_bytes: u64 = 0u64
                         let frame_align: u64 = 16u64
@@ -706,7 +706,7 @@ pub struct UnitRender {
     priv clmul_attr: ClmulAttributeNeed = .None,
 }
 
-priv fn finish_fn_unit_in(input: UnitInput, m: BirModule, mut e: Emit, mut parts: UnitRender, native_checks: bool) -> UnitEmission fails { BodyGap } {
+priv fn finish_fn_unit_in(input: UnitInput, m: BirModule, mut e: Emit, mut parts: UnitRender, native_checks: bool, params: [BirParam]) -> UnitEmission fails { BodyGap } {
     let target = target_from_triple(input.target) ?? fail BodyGap { reason: "target" }
     let eff_mask: u16 = if input.monotonic_contracts { 0u16 } else { x86_target_feature_effective(target, input.target_attrs, input.simd_isa, input.function.target_features) }
     let rows: Vec<EmitRow> = Vec.with_capacity(input.rt_decls.len() + 32u64 + parts.refs.callees.len() + parts.strings.texts.len() + parts.bodies.len() + parts.glue.len() + parts.helpers.len() + e.md.nodes.len())

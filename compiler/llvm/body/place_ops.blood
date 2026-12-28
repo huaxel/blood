@@ -36,7 +36,7 @@ priv fn push_store_place(mut out: str, mut fe: FnEmitter, ctx: PlaceCtx, mut mem
     }
     let ty = body_reg_ty(ctx.c, src)
     if !owns_buf(ctx.m, ty, mut memo.abi) || ctx.c.ownership.slots[place.root.to_u64()].borrowed {
-        push_store(mut out, mut fe, ctx.c, ctx.m, mut memo, src, ptr)?
+        push_store(mut out, mut fe, ctx.c, ctx.m, mut memo, src, ptr, place_ptr_ty(fe, ctx.c, ctx.m, place))?
     } else {
         let uninit_whole = if place.projections.len() == 0 {
             fe.states[place.root.to_u64()] is SlotState.Uninit
@@ -66,7 +66,7 @@ priv fn push_lend_place(mut out: str, mut fe: FnEmitter, ctx: PlaceCtx, mut memo
         if fe.frame.slots[place.root.to_u64()] is SlotStorage.SsaSlice { ptr, len } {
             if !view_is_pair(ctx.m, elem) { fail BodyGap { reason: "SSA slice cannot lend a thin view" } }
             let n = fresh_tmp(mut fe)
-            emit_ir3(mut out, fe, "  %llp0_~n = insertvalue { ptr, i64 } poison, ptr ~0, 0\n  ~1 = insertvalue { ptr, i64 } %llp0_~n, i64 ~2, 1\n", n, ptr, reg_ssa(fe, dst), len)
+            emit_ir4(mut out, fe, "  %llp0_~n = insertvalue { ~3, i64 } poison, ~3 ~0, 0\n  ~1 = insertvalue { ~3, i64 } %llp0_~n, i64 ~2, 1\n", n, ptr, reg_ssa(fe, dst), len, pair_ptr_ty(ctx.m, fe.target, body_reg_ty(ctx.c, dst)))
             return
         }
     }
@@ -76,12 +76,14 @@ priv fn push_lend_place(mut out: str, mut fe: FnEmitter, ctx: PlaceCtx, mut memo
         let n = fresh_tmp(mut fe)
         emit_ir3(mut out, fe, "  %llps_~n = insertvalue { ptr, i64 } poison, ptr ~0, 0\n  ~1 = insertvalue { ptr, i64 } %llps_~n, i64 ~2, 1\n", n, s.ptr, reg_ssa(fe, dst), s.len)
     } else if view_is_pair(ctx.m, elem) {
+        let pptr = pair_ptr_ty(ctx.m, fe.target, body_reg_ty(ctx.c, dst))
+        let spty = pair_ty(pptr)
         if fe.ptr_width is PtrWidth.B32 {
             let n = fresh_tmp(mut fe)
-            emit_slice_pair_load(mut out, fe, ctx.m, mut memo.abi, "llp", "llp", n, ptr, pty)
-            emit_ir1(mut out, fe, "  %llpv_~n = insertvalue { ptr, i64 } poison, ptr %llpp_~n, 0\n  ~0 = insertvalue { ptr, i64 } %llpv_~n, i64 %llpl_~n, 1\n", n, reg_ssa(fe, dst))
+            emit_slice_pair_load(mut out, fe, ctx.m, mut memo.abi, "llp", "llp", n, ptr, pty, pptr)
+            emit_ir3(mut out, fe, "  %llpv_~n = insertvalue ~2 poison, ~2 %llpp_~n, 0\n  ~0 = insertvalue ~2 %llpv_~n, i64 %llpl_~n, 1\n", n, reg_ssa(fe, dst), "", spty)
         } else {
-            emit_ir2(mut out, fe, "  ~0 = load { ptr, i64 }, ptr ~1, align 8\n", 0, reg_ssa(fe, dst), ptr)
+            emit_ir3(mut out, fe, "  ~0 = load ~2, ptr ~1, align 8\n", 0, reg_ssa(fe, dst), ptr, spty)
         }
     } else { push_select(mut out, fe, reg_ssa(fe, dst), "ptr", ptr) }
 }
@@ -93,7 +95,7 @@ priv fn push_slice_len(mut out: str, mut fe: FnEmitter, ctx: PlaceCtx, mut memo:
     }
     let (ptr, pty): (str, u32) = place_ptr(mut out, mut fe, ctx.c, ctx.m, mut memo, place)?
     let n = fresh_tmp(mut fe)
-    emit_slice_len_load(mut out, fe, ctx.m, mut memo.abi, ir_id("%sllp_", n), reg_ssa(fe, dst), ptr, pty)
+    emit_slice_len_load(mut out, fe, ctx.m, mut memo.abi, ir_id("%sllp_", n), reg_ssa(fe, dst), ptr, pty, slice_ptr_ty(fe.target))
 }
 
 priv fn push_extract_field(mut out: str, mut fe: FnEmitter, ctx: PlaceCtx, mut memo: EmitMemo, dst: u32, base_ty: u32, base: u32, field_idx: u64) fails { BodyGap } {
@@ -197,7 +199,12 @@ priv fn push_check_bounds(mut out: str, mut fe: FnEmitter, ctx: PlaceCtx, mut me
     let (ptr, ty, _) = walk_storage(mut out, mut fe, ctx.c, ctx.m, mut memo, place, false)?
     let len: str = match ctx.m.types[ty.to_u64()] {
         BirTypeNode.Array { elem: _, len } => ir_id("", len.to_u64())
-        BirTypeNode.Slice { elem: _ } | BirTypeNode.Buf { elem: _ } => {
+        BirTypeNode.Slice { elem: _ } => {
+            let n = fresh_tmp(mut fe)
+            emit_slice_len_load(mut out, fe, ctx.m, mut memo.abi, ir_id("%cblp_", n), ir_id("%cbll_", n), ptr, ty, slice_ptr_ty(fe.target))
+            ir_id("%cbll_", n)
+        }
+        BirTypeNode.Buf { elem: _ } => {
             let n = fresh_tmp(mut fe)
             emit_slice_len_load(mut out, fe, ctx.m, mut memo.abi, ir_id("%cblp_", n), ir_id("%cbll_", n), ptr, ty)
             ir_id("%cbll_", n)

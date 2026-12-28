@@ -504,7 +504,7 @@ priv fn push_term_core(mut out: str, mut fe: FnEmitter, mut memo: EmitMemo, ctx:
                 }
             }
             RetAbi.Scalar { value: av } => {
-                let llvm_ty = llvm_value_ty(av)
+                let llvm_ty = llvm_value_ty(av, slice_ptr_ty(fe.target))
                 let rty = ctx.c.f.return_type
                 if uses_reg_cell(ctx.m, mut memo.abi, rty) {
                     let n = fresh_tmp(mut fe)
@@ -543,7 +543,7 @@ priv fn llvm_zero_value(value: AbiValue) -> str {
         AbiValue.Bool => "false"
         AbiValue.Pointer => "null"
         AbiValue.Scalar { scalar } => if is_float(scalar) { "0.0" } else { "0" }
-        AbiValue.Slice | AbiValue.Function | AbiValue.Handle | AbiValue.Str32 | AbiValue.Words { .. } => "zeroinitializer"
+        AbiValue.Slice | AbiValue.StrPair | AbiValue.Function | AbiValue.Handle | AbiValue.Str32 | AbiValue.Words { .. } => "zeroinitializer"
     }
 }
 
@@ -560,7 +560,7 @@ priv fn push_interrupt(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
             inst_push(mut out, fe, "  ret void")
         }
         RetAbi.Coerced => inst_push(mut out, fe, "  ret { i64, i64 } zeroinitializer")
-        RetAbi.Scalar { value: av } => inst_ir2(mut out, fe, "  ret ~0 ~1", llvm_value_ty(av), llvm_zero_value(av))
+        RetAbi.Scalar { value: av } => inst_ir2(mut out, fe, "  ret ~0 ~1", llvm_value_ty(av, slice_ptr_ty(fe.target)), llvm_zero_value(av))
     }
 }
 
@@ -599,7 +599,7 @@ priv fn push_term_tre(mut out: str, mut fe: FnEmitter, mut memo: EmitMemo, ctx: 
             push_ir_label_id(mut out, "tre_trap_", n)
             push_body_trap(mut out, mut fe, tre.origin, BirTrapKind.IntegerOverflow)
             push_ir_label_id(mut out, "tre_ok_", n)
-            push_return(mut out, mut fe, ctx.c, ctx.m, mut memo, "tre_ok_${n}", "%tre_rs_${n}", llvm_value_ty(av), mut ret)?
+            push_return(mut out, mut fe, ctx.c, ctx.m, mut memo, "tre_ok_${n}", "%tre_rs_${n}", llvm_value_ty(av, slice_ptr_ty(ctx.c.target)), mut ret)?
             return
         }
     }
@@ -645,7 +645,7 @@ priv fn push_term_with_idioms(mut out: str, mut fe: FnEmitter, mut memo: EmitMem
 
 priv fn push_idiom_len_load(mut out: str, fe: FnEmitter, ptr_tmp: str, dst: str, kind: IdiomBufKind, base: str) fails { BodyGap } {
     let agg_ty = match kind {
-        .Slice => "{ ptr, i64 }"
+        .Slice => pair_ty(slice_ptr_ty(fe.target))
         .Buf => handle_ty()
         .Array => fail BodyGap { reason: "loop idiom len load expects slice or buf" }
     }
