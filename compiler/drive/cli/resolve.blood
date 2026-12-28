@@ -1358,12 +1358,12 @@ priv fn cli_build_default_out(entry: str, kind: blood.drive_core.LinkKind, targe
     let name: str = match kind {
         blood.drive_core.LinkKind.Executable | blood.drive_core.LinkKind.HostExport => "$stem${prof.exe_ext()}"
         blood.drive_core.LinkKind.Dylib | blood.drive_core.LinkKind.CDylib => match prof.obj_format {
-            compiler.ObjFormat.Wasm | compiler.ObjFormat.Coff => "$stem${prof.dylib_ext()}"
+            compiler.ObjFormat.Wasm | compiler.ObjFormat.Coff | compiler.ObjFormat.Spv => "$stem${prof.dylib_ext()}"
             compiler.ObjFormat.MachO | compiler.ObjFormat.Elf => "lib$stem${prof.dylib_ext()}"
         }
         blood.drive_core.LinkKind.StaticLib => match prof.obj_format {
             compiler.ObjFormat.Coff => "$stem.lib"
-            compiler.ObjFormat.MachO | compiler.ObjFormat.Elf | compiler.ObjFormat.Wasm => "lib$stem.a"
+            compiler.ObjFormat.MachO | compiler.ObjFormat.Elf | compiler.ObjFormat.Wasm | compiler.ObjFormat.Spv => "lib$stem.a"
         }
     }
     Option<str>.Some(name)

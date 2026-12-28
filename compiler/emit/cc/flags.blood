@@ -278,6 +278,7 @@ pub fn cc_lto_mode_for(cc_path: str, target: str, requested: blood.drive_core.Lt
     match pt.obj_format() {
         .Wasm | .MachO | .Coff => requested
         .Elf => if elf_lld is .Absent { .Off } else { requested }
+        .Spv => .Off
     }
 }
 

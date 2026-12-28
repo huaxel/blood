@@ -717,6 +717,34 @@ priv fn finish_fn_unit_in(input: UnitInput, m: BirModule, mut e: Emit, mut parts
             rows.push(external_global_row(TEST_SKIP_HOOK_SYM, move line))
         }
     }
+    if target_is_spirv(target) && input.function.export_name is Option.Some(_) {
+        rows.push(decl_row("@__blood_gpu_param_u32", "declare i32 @__blood_gpu_param_u32(i32, i32) nounwind"))
+        rows.push(decl_row("@__blood_gpu_param_u64", "declare i64 @__blood_gpu_param_u64(i32, i32) nounwind"))
+        rows.push(decl_row("@__blood_gpu_buffer_ptr", "declare ptr addrspace(11) @__blood_gpu_buffer_ptr(i32) nounwind"))
+        let nb = 0u64
+        let in_buffers = true
+        for p in params {
+            let pty = p.ty.to_u64()
+            if pty < m.types.len() && m.types[pty] is BirTypeNode.Slice { elem } {
+                if in_buffers {
+                    let bw = if nb < 10u64 { 3u64 } else { 4u64 }
+                    rows.push(external_global_row("@.gpu_b${nb}", "@.gpu_b${nb} = external constant [${bw} x i8], align 1"))
+                    nb += 1u64
+                }
+                let elem_ll = llvm_ty(m, mut e.memo, elem)
+                let bty = spirv_slice_buf_ty(elem_ll)
+                let suf = try { spirv_slice_buf_suffix(elem_ll)? } catch { BodyGap { reason } => fail BodyGap { reason } }
+                let hb = "@llvm.spv.resource.handlefrombinding.${suf}"
+                let gp = "@llvm.spv.resource.getpointer.p11.${suf}"
+                rows.push(decl_row(hb, "declare ${bty} ${hb}(i32, i32, i32, i32, ptr)"))
+                rows.push(decl_row(gp, "declare ptr addrspace(11) ${gp}(${bty}, i32)"))
+            } else if in_buffers && pty < m.types.len() && m.types[pty] is BirTypeNode.Scalar { scalar: BirScalar.U64 } {
+                nb += 1u64
+            } else {
+                in_buffers = false
+            }
+        }
+    }
     let rt_decl_end = rows.len()
     check_reachable_struct_layouts(m, mut e.memo.abi, parts.refs.tys, parts.refs.enums, .AllChecked)?
     let has_c_decl_op = for oi in 0..parts.ops.len() {

@@ -1566,6 +1566,67 @@ fn qv2_artifacts(
             }
             return .Nvptx(report)
         }
+        // SPIR-V builds reuse the bankless IR export, then link and lower the shards with LLVM.
+        if !emit_ir && compiler.target_from_triple(triple) is Option.Some(t) && compiler.target_is_spirv(t) {
+            prefetched = Map.new()
+            blood.drive_core.advance_span(mut prof, mut phase, .Close)
+            let prog = try { cs.closed_with_link(root.product, link)? } catch {
+                why => fail HostRefusal { text: "${root.name}: ${qv2_query_fault_text(why)}" }
+            }
+            let library_prog = qv2_target_program(prog, env.shape.kind)
+            blood.drive_core.advance_span(mut prof, mut phase, .ReleaseForEmit)
+            release_session_for_emit(mut cs, mut link)
+            blood.drive_core.advance_span(mut prof, mut phase, .Emit)
+            let ir_dir = try { blood.drive_core.scratch_work_dir("spirv-ir")? } catch {
+                blood.drive_core.IoFailed { path, code } => fail HostRefusal { text: "cannot create SPIR-V scratch directory at ${path}: ${blood.drive_core.io_code_text(path, code)}" }
+            }
+            defer { let _ = (try std.os.remove_all(ir_dir)).ok() }
+            let _ = try {
+                blood.emit.emit_ir_export(mut disk, library_prog, env.identity.emitter, root.name, triple, ir_dir, root.native, cpu)?
+            } catch {
+                ef => fail HostRefusal { text: blood.diag.render_fault(blood.emit.emit_fault_to_fault(ef, root.name), .Compact) }
+            }
+            match spirv_compile_ir(ir_dir, triple, out) {
+                Result.Ok(()) => return .Built { text: "ok: built ${root.name} -> ${out}\n" },
+                Result.Err(text) => fail HostRefusal { text: text },
+            }
+        }
+        if emit_ir && compiler.target_from_triple(triple) is Option.Some(t) && compiler.target_is_spirv(t) {
+            prefetched = Map.new()
+            blood.drive_core.advance_span(mut prof, mut phase, .Close)
+            let prog = try { cs.closed_with_link(root.product, link)? } catch {
+                why => fail HostRefusal { text: "${root.name}: ${qv2_query_fault_text(why)}" }
+            }
+            let library_prog = qv2_target_program(prog, env.shape.kind)
+            blood.drive_core.advance_span(mut prof, mut phase, .ReleaseForEmit)
+            release_session_for_emit(mut cs, mut link)
+            blood.drive_core.advance_span(mut prof, mut phase, .Emit)
+            let ir_dir = try { blood.drive_core.scratch_work_dir("spirv-raw")? } catch {
+                blood.drive_core.IoFailed { path, code } => fail HostRefusal { text: "cannot create SPIR-V scratch directory at ${path}: ${blood.drive_core.io_code_text(path, code)}" }
+            }
+            defer { let _ = (try std.os.remove_all(ir_dir)).ok() }
+            let _ = try {
+                blood.emit.emit_ir_export(mut disk, library_prog, env.identity.emitter, root.name, triple, ir_dir, root.native, cpu)?
+            } catch {
+                ef => fail HostRefusal { text: blood.diag.render_fault(blood.emit.emit_fault_to_fault(ef, root.name), .Compact) }
+            }
+            let opt_ll = match spirv_opt_ir(ir_dir, triple) {
+                Result.Ok(path) => path,
+                Result.Err(text) => fail HostRefusal { text },
+            }
+            let text: str = try { std.sys.Fs.read_text(opt_ll)? } catch {
+                std.sys.IoError { .. } => fail HostRefusal { text: "cannot read linked SPIR-V IR" }
+                std.Malformed { .. } => fail HostRefusal { text: "SPIR-V IR is not valid UTF-8" }
+            }
+            try { std.sys.Fs.make_dir_all(out)? } catch {
+                std.sys.IoError { .. } => fail HostRefusal { text: "cannot create SPIR-V IR output directory $out" }
+            }
+            let dest = std.path.join(out, "spirv.ll")
+            try { std.sys.write_text(dest, text)? } catch {
+                std.sys.IoError { .. } => fail HostRefusal { text: "cannot write $dest" }
+            }
+            return .Ir(blood.emit.EmitIrReport { out_dir: out.clone(), shards: 1u64 })
+        }
         // Bankless IR export writes every shard and its bootstrap files without compiling objects.
         if emit_ir {
             prefetched = Map.new()
@@ -1774,4 +1835,268 @@ fn qv2_artifacts(
         return .Built { text: "ok: built ${root.name} -> $out\n" }
     }
     fail HostRefusal { text: "expected exactly one build entry" }
+}
+
+/// Link the emitted SPIR-V shards into one module and internalize/prune it to the `@gpu_kernel`
+/// entries plus what they reach, returning the linked IR path.
+priv fn spirv_opt_ir(ir_dir: str, triple: str) -> Result<str, str> needs { std.os.Libc, std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(ir_dir)? } catch {
+        std.sys.IoError { .. } => return Result.Err("cannot list SPIR-V IR directory $ir_dir"),
+    }
+    let shards: Vec<str> = Vec.with_capacity(entries.len())
+    for entry in entries {
+        if entry.name.ends_with(".ll") { shards.push(std.path.join(ir_dir, entry.name)) }
+    }
+    if shards.len() == 0u64 { return Result.Err("no LLVM IR shards were written for $triple") }
+    shards.sort()
+    let kernels: Set<str> = Set.new()
+    for shard in shards {
+        let text: str = try { std.sys.Fs.read_text(shard)? } catch {
+            std.sys.IoError { .. } => return Result.Err("cannot read SPIR-V IR shard $shard"),
+            std.Malformed { .. } => return Result.Err("SPIR-V IR shard is not valid UTF-8: $shard"),
+        }
+        for line in text.split("\n") {
+            if !(line.starts_with("define ") && line.contains("\"hlsl.shader\"=\"compute\"")) { continue }
+            let at = try { std.text.find(line, "@")? } catch { std.NotFound { .. } => continue }
+            let rest = line[at + 1u64..line.len()]
+            let end = try { std.text.find(rest, "(")? } catch { std.NotFound { .. } => continue }
+            if end > 0u64 { let _ = kernels.insert(rest[0u64..end].clone()) }
+        }
+    }
+    if kernels.len() == 0u64 {
+        return Result.Err("SPIR-V build found no @gpu_kernel entry: mark a top-level function with @gpu_kernel")
+    }
+    let names: Vec<str> = Vec.with_capacity(kernels.len())
+    for name in kernels.items_view() { names.push(name.clone()) }
+    names.sort()
+    let kernel_list = std.text.join(names, ",")
+    let public_list = "${kernel_list},__blood_gpu_trap"
+    let all_ll = std.path.join(ir_dir, "spirv-all.ll")
+    let opt_ll = std.path.join(ir_dir, "spirv-opt.ll")
+    let link_argv: Vec<str> = ["llvm-link", "-S"]
+    for shard in shards { link_argv.push(shard.clone()) }
+    link_argv.push("-o")
+    link_argv.push(all_ll.clone())
+    match spirv_run(move link_argv, "llvm-link") {
+        Result.Ok(()) => ()
+        Result.Err(text) => return Result.Err(text),
+    }
+    let opt_argv: Vec<str> = [
+        "opt", "-S",
+        "-passes=internalize,globaldce,default<O2>,globaldce",
+        "-internalize-public-api-list=${public_list}",
+        all_ll, "-o", opt_ll.clone(),
+    ]
+    match spirv_run(move opt_argv, "opt") {
+        Result.Ok(()) => ()
+        Result.Err(text) => return Result.Err(text),
+    }
+    let text: str = try { std.sys.Fs.read_text(opt_ll)? } catch {
+        std.sys.IoError { .. } => return Result.Err("cannot read optimized SPIR-V IR ${opt_ll}"),
+        std.Malformed { .. } => return Result.Err("SPIR-V IR is not valid UTF-8: ${opt_ll}"),
+    }
+    let lowered = compiler.spirv_lower_math(text)
+    let lower_ll = std.path.join(ir_dir, "spirv-lowered.ll")
+    try { std.sys.write_text(lower_ll, lowered)? } catch {
+        std.sys.IoError { .. } => return Result.Err("cannot write lowered SPIR-V IR ${lower_ll}"),
+    }
+    let merged_ll = std.path.join(ir_dir, "spirv-merged.ll")
+    let inline_argv: Vec<str> = [
+        "opt", "-S", "-passes=internalize,always-inline,simplifycfg,mergereturn,globaldce",
+        "-internalize-public-api-list=${kernel_list}",
+        lower_ll, "-o", merged_ll.clone(),
+    ]
+    match spirv_run(move inline_argv, "opt") {
+        Result.Ok(()) => ()
+        Result.Err(text) => return Result.Err(text),
+    }
+    let merged: str = try { std.sys.Fs.read_text(merged_ll)? } catch {
+        std.sys.IoError { .. } => return Result.Err("cannot read merged SPIR-V IR ${merged_ll}"),
+        std.Malformed { .. } => return Result.Err("merged SPIR-V IR is not valid UTF-8: ${merged_ll}"),
+    }
+    let final_ir = compiler.spirv_add_selection_merges(merged)
+    let final_ll = std.path.join(ir_dir, "spirv-kernel.ll")
+    try { std.sys.write_text(final_ll, final_ir)? } catch {
+        std.sys.IoError { .. } => return Result.Err("cannot write final SPIR-V IR ${final_ll}"),
+    }
+    Result.Ok(final_ll)
+}
+
+/// Lower a pruned SPIR-V IR module to a Vulkan SPIR-V object with LLVM 22 `llc`.
+priv fn spirv_compile_ir(ir_dir: str, triple: str, out: str) -> Result<(), str> needs { std.os.Libc, std.sys.Fs } {
+    let opt_ll = match spirv_opt_ir(ir_dir, triple) {
+        Result.Ok(path) => path,
+        Result.Err(text) => return Result.Err(text),
+    }
+    try { blood.drive_core.ensure_parent_dir(out)? } catch {
+        std.os.Errno { .. } => return Result.Err("cannot create the directory for $out"),
+    }
+    let llc_argv: Vec<str> = [
+        "llc", "-O2", "-disable-lsr", "-filetype=obj",
+        "-mtriple=${triple}",
+        opt_ll, "-o", out.clone(),
+    ]
+    match spirv_run(move llc_argv, "llc") {
+        Result.Ok(()) => match spirv_fix_barrier_semantics(out) {
+            Result.Ok(()) => spirv_ensure_variable_pointers(out),
+            Result.Err(text) => Result.Err(text),
+        },
+        Result.Err(text) => Result.Err(text),
+    }
+}
+
+/// Ensure `OpCapability VariablePointers` is present so logical SPIR-V accepts pointer OpPhi.
+priv fn spirv_ensure_variable_pointers(path: str) -> Result<(), str> needs { std.sys.Fs } {
+    let raw: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => return Result.Err("cannot read SPIR-V output $path"),
+    }
+    if raw.len() < 20u64 || raw.len() % 4u64 != 0u64 {
+        return Result.Err("SPIR-V output $path is not a word-aligned module")
+    }
+    let n = raw.len() / 4u64
+    let words: Vec<u32> = Vec.with_capacity(n + 2u64)
+    let i = 0u64
+    while i < n {
+        let b = i * 4u64
+        words.push(raw[b].to_u32() | (raw[b + 1u64].to_u32() << 8) | (raw[b + 2u64].to_u32() << 16) | (raw[b + 3u64].to_u32() << 24))
+        i += 1u64
+    }
+    if words[0] != 0x07230203u32 { return Result.Err("SPIR-V output $path has a bad magic word") }
+    let has = false
+    let model_at = words.len()
+    let at = 5u64
+    while at < words.len() {
+        let wc = (words[at] >> 16).to_u64()
+        let op = words[at] & 0xFFFFu32
+        if wc == 0u64 || at + wc > words.len() {
+            return Result.Err("SPIR-V output $path has a truncated instruction")
+        }
+        if op == 17u32 && wc >= 2u64 && words[at + 1u64] == 4442u32 { has = true }
+        if op == 14u32 && model_at == words.len() { model_at = at }
+        at += wc
+    }
+    if has || model_at == words.len() { return Result.Ok(()) }
+    let out: Vec<u32> = Vec.with_capacity(words.len() + 2u64)
+    let j = 0u64
+    while j < words.len() {
+        if j == model_at {
+            out.push((2u32 << 16) | 17u32)
+            out.push(4442u32)
+        }
+        out.push(words[j])
+        j += 1u64
+    }
+    let bytes: Vec<u8> = Vec.with_capacity(out.len() * 4u64)
+    for w in out {
+        bytes.push((w & 0xFFu32).to_u8())
+        bytes.push(((w >> 8) & 0xFFu32).to_u8())
+        bytes.push(((w >> 16) & 0xFFu32).to_u8())
+        bytes.push(((w >> 24) & 0xFFu32).to_u8())
+    }
+    try { std.sys.Fs.write_atomic(path, bytes.view_of())? } catch {
+        std.sys.IoError { .. } => return Result.Err("cannot write SPIR-V output $path"),
+    }
+    Result.Ok(())
+}
+
+/// LLVM 22's `llvm.spv.group.memory.barrier.with.group.sync` hardcodes
+/// `SequentiallyConsistent` (16), which Vulkan rejects. Add a fresh `uint` constant with
+/// `AcquireRelease | WorkgroupMemory` (264) and point every `OpControlBarrier` at it.
+priv fn spirv_fix_barrier_semantics(path: str) -> Result<(), str> needs { std.sys.Fs } {
+    let raw: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => return Result.Err("cannot read SPIR-V output $path"),
+    }
+    if raw.len() < 20u64 || raw.len() % 4u64 != 0u64 {
+        return Result.Err("SPIR-V output $path is not a word-aligned module")
+    }
+    let n = raw.len() / 4u64
+    let words: Vec<u32> = Vec.with_capacity(n)
+    let i = 0u64
+    while i < n {
+        let b = i * 4u64
+        let w = raw[b].to_u32() | (raw[b + 1u64].to_u32() << 8) | (raw[b + 2u64].to_u32() << 16) | (raw[b + 3u64].to_u32() << 24)
+        words.push(w)
+        i += 1u64
+    }
+    if words[0] != 0x07230203u32 { return Result.Err("SPIR-V output $path has a bad magic word") }
+    let bound = words[3]
+    let first_fn = words.len()
+    let sem_id: u32 = 0u32
+    let sem_type: u32 = 0u32
+    let has_barrier = false
+    let at = 5u64
+    while at < words.len() {
+        let wc = (words[at] >> 16).to_u64()
+        let op = words[at] & 0xFFFFu32
+        if wc == 0u64 || at + wc > words.len() {
+            return Result.Err("SPIR-V output $path has a truncated instruction")
+        }
+        if op == 54u32 && first_fn == words.len() { first_fn = at }
+        if op == 224u32 && wc >= 4u64 {
+            has_barrier = true
+            if sem_id == 0u32 { sem_id = words[at + 3u64] }
+        }
+        at += wc
+    }
+    if !has_barrier { return Result.Ok(()) }
+    if sem_id == 0u32 { return Result.Err("SPIR-V control barrier has no semantics operand") }
+    at = 5u64
+    while at < words.len() {
+        let wc = (words[at] >> 16).to_u64()
+        let op = words[at] & 0xFFFFu32
+        if op == 43u32 && wc >= 4u64 && words[at + 2u64] == sem_id { sem_type = words[at + 1u64] }
+        at += wc
+    }
+    if sem_type == 0u32 { return Result.Err("SPIR-V control barrier semantics is not a constant") }
+    if first_fn == words.len() { return Result.Err("SPIR-V module has no functions") }
+    let new_id = bound
+    let out: Vec<u32> = Vec.with_capacity(words.len() + 4u64)
+    let j = 0u64
+    while j < words.len() {
+        if j == first_fn {
+            out.push((4u32 << 16) | 43u32)
+            out.push(sem_type)
+            out.push(new_id)
+            out.push(264u32)
+        }
+        let wc = (words[j] >> 16).to_u64()
+        let op = words[j] & 0xFFFFu32
+        if op == 224u32 && wc >= 4u64 {
+            out.push(words[j])
+            out.push(words[j + 1u64])
+            out.push(words[j + 2u64])
+            out.push(new_id)
+            j += 4u64
+        } else {
+            out.push(words[j])
+            j += 1u64
+        }
+    }
+    out[3u64] = bound + 1u32
+    let bytes: Vec<u8> = Vec.with_capacity(out.len() * 4u64)
+    for w in out {
+        bytes.push((w & 0xFFu32).to_u8())
+        bytes.push(((w >> 8) & 0xFFu32).to_u8())
+        bytes.push(((w >> 16) & 0xFFu32).to_u8())
+        bytes.push(((w >> 24) & 0xFFu32).to_u8())
+    }
+    try { std.sys.Fs.write_atomic(path, bytes.view_of())? } catch {
+        std.sys.IoError { .. } => return Result.Err("cannot write SPIR-V output $path"),
+    }
+    Result.Ok(())
+}
+
+priv fn spirv_run(move argv: Vec<str>, what: str) -> Result<(), str> needs { std.os.Libc } {
+    provide { std.sys.SystemProcess } {
+        let cmd = std.sys.argv_command(argv)
+        try {
+            let ran = std.sys.Process.run_status(cmd)?
+            if blood.drive_core.exit_code(ran.status) != 0u32 {
+                return Result.Err("SPIR-V $what failed: ${ran.stderr.trim()}")
+            }
+            Result.Ok(())
+        } catch {
+            std.sys.IoError { .. } => Result.Err("could not run SPIR-V $what (put LLVM 22 `$what` on PATH)"),
+        }
+    }
 }

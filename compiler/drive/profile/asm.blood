@@ -515,7 +515,7 @@ pub fn prof_asm_disasm_args(tool: AsmDisasmTool, obj_path: str, obj_sym: str, wa
 pub fn prof_asm_target_supported(target: blood.drive_core.Target) -> bool {
     match target.obj_format() {
         compiler.ObjFormat.Elf | compiler.ObjFormat.MachO => true
-        compiler.ObjFormat.Coff | compiler.ObjFormat.Wasm => false
+        compiler.ObjFormat.Coff | compiler.ObjFormat.Wasm | compiler.ObjFormat.Spv => false
     }
 }
 

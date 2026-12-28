@@ -503,6 +503,241 @@ priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGa
     out
 }
 
+priv fn write_spirv_rt(rt: RtInput) -> str fails { BodyGap } {
+    let target = rt_input_target(rt)?
+    let out: str = str_cap_seed(8192u64, "source_filename = \"blood\"\n")
+    push_target_header(mut out, target, rt.target)
+    out.push("declare void @llvm.trap() cold noreturn nounwind\n")
+    for row in RT_SIGS {
+        let RtShape.Function { ret, params, attrs } = row.shape else { continue }
+        let sym = row.sym
+        let noop = sym == "@__blood_rt_init" || sym == "@__blood_rt_thread_init"
+            || sym == "@__blood_export_enter" || sym == "@__blood_export_leave"
+            || sym == "@__blood_arena_restore" || sym == "@__blood_arena_link_drop"
+            || sym == "@__blood_arena_foreign_exit" || sym == "@__blood_cell_free"
+            || sym == "@__blood_cell_drop" || sym == "@__blood_schedule_drop"
+            || sym == "@__blood_schedule_clone" || sym == "@__blood_unwind_write"
+            || sym == "@__blood_crash_handler" || sym == "@blood_rt_run_job"
+            || sym == "@__blood_rt_state_get" || sym == "@__blood_rt_state_set"
+        if sym == "@__blood_rt_state_get" {
+            out.push("define hidden i64 @__blood_rt_state_get(i8 %slot) nounwind {\nentry:\n  ret i64 0\n}\n\n")
+        } else if noop && ret == "void" {
+            out.push("define hidden void ${sym}(${params})${attrs} {\nentry:\n  ret void\n}\n\n")
+        } else {
+            out.push("define hidden ${ret} ${sym}(${params})${attrs} {\nentry:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
+        }
+    }
+    push_spirv_gpu_helpers(mut out)
+    out
+}
+
+priv fn spirv_buf_decl(mut out: str) {
+    out.push("%BloodSpvBuf = type target(\"spirv.VulkanBuffer\", [0 x i32], 12, 1)\n")
+    out.push("declare %BloodSpvBuf @llvm.spv.resource.handlefrombinding.tspirv.VulkanBuffer_a0i32_12_1t(i32, i32, i32, i32, ptr)\n")
+    out.push("declare ptr addrspace(11) @llvm.spv.resource.getpointer.p11.tspirv.VulkanBuffer_a0i32_12_1t(%BloodSpvBuf, i32)\n")
+}
+
+priv fn push_spirv_ld_switch(mut out: str) {
+    out.push("define i32 @__blood_gpu_ld_u32(i64 %base, i64 %idx) nounwind alwaysinline {\nentry:\n  %i = trunc i64 %idx to i32\n  switch i64 %base, label %bad [\n")
+    for k in 0u64..16u64 { out.push("    i64 ${k}, label %b${k}\n") }
+    out.push("  ]\n")
+    for k in 0u64..16u64 {
+        out.push("b${k}:\n")
+        out.push("  %h${k} = call %BloodSpvBuf @llvm.spv.resource.handlefrombinding.tspirv.VulkanBuffer_a0i32_12_1t(i32 0, i32 ${k}, i32 1, i32 0, ptr @.gpu_b${k})\n")
+        out.push("  %p${k} = call ptr addrspace(11) @llvm.spv.resource.getpointer.p11.tspirv.VulkanBuffer_a0i32_12_1t(%BloodSpvBuf %h${k}, i32 %i)\n")
+        out.push("  %v${k} = load volatile i32, ptr addrspace(11) %p${k}, align 4\n  br label %join\n")
+    }
+    out.push("join:\n  %v = phi i32 ")
+    for k in 0u64..16u64 { if k > 0u64 { out.push(", ") }; out.push("[ %v${k}, %b${k} ]") }
+    out.push("\n  ret i32 %v\nbad:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
+}
+
+priv fn push_spirv_st_switch(mut out: str) {
+    out.push("define void @__blood_gpu_st_u32(i64 %base, i64 %idx, i32 %val) nounwind alwaysinline {\nentry:\n  %i = trunc i64 %idx to i32\n  switch i64 %base, label %bad [\n")
+    for k in 0u64..16u64 { out.push("    i64 ${k}, label %b${k}\n") }
+    out.push("  ]\n")
+    for k in 0u64..16u64 {
+        out.push("b${k}:\n")
+        out.push("  %h${k} = call %BloodSpvBuf @llvm.spv.resource.handlefrombinding.tspirv.VulkanBuffer_a0i32_12_1t(i32 0, i32 ${k}, i32 1, i32 0, ptr @.gpu_b${k})\n")
+        out.push("  %p${k} = call ptr addrspace(11) @llvm.spv.resource.getpointer.p11.tspirv.VulkanBuffer_a0i32_12_1t(%BloodSpvBuf %h${k}, i32 %i)\n")
+        out.push("  store volatile i32 %val, ptr addrspace(11) %p${k}, align 4\n  br label %join\n")
+    }
+    out.push("join:\n  ret void\nbad:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
+}
+
+priv fn push_spirv_buffer_ptr(mut out: str) {
+    out.push("define ptr addrspace(11) @__blood_gpu_buffer_ptr(i32 %binding) nounwind alwaysinline {\nentry:\n  switch i32 %binding, label %bad [\n")
+    for k in 0u64..16u64 { out.push("    i32 ${k}, label %b${k}\n") }
+    out.push("  ]\n")
+    for k in 0u64..16u64 {
+        out.push("b${k}:\n")
+        out.push("  %h${k} = call %BloodSpvBuf @llvm.spv.resource.handlefrombinding.tspirv.VulkanBuffer_a0i32_12_1t(i32 0, i32 ${k}, i32 1, i32 0, ptr @.gpu_b${k})\n")
+        out.push("  %p${k} = call ptr addrspace(11) @llvm.spv.resource.getpointer.p11.tspirv.VulkanBuffer_a0i32_12_1t(%BloodSpvBuf %h${k}, i32 0)\n")
+        out.push("  br label %join\n")
+    }
+    out.push("join:\n  %p = phi ptr addrspace(11) ")
+    for k in 0u64..16u64 { if k > 0u64 { out.push(", ") }; out.push("[ %p${k}, %b${k} ]") }
+    out.push("\n  ret ptr addrspace(11) %p\nbad:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
+}
+
+priv fn push_spirv_param_helper(mut out: str) {
+    out.push("define i32 @__blood_gpu_param_u32(i32 %binding, i32 %index) nounwind alwaysinline {\nentry:\n  switch i32 %binding, label %bad [\n")
+    for k in 0u64..16u64 { out.push("    i32 ${k}, label %b${k}\n") }
+    out.push("  ]\n")
+    for k in 0u64..16u64 {
+        out.push("b${k}:\n")
+        out.push("  %h${k} = call %BloodSpvBuf @llvm.spv.resource.handlefrombinding.tspirv.VulkanBuffer_a0i32_12_1t(i32 0, i32 ${k}, i32 1, i32 0, ptr @.gpu_b${k})\n")
+        out.push("  %p${k} = call ptr addrspace(11) @llvm.spv.resource.getpointer.p11.tspirv.VulkanBuffer_a0i32_12_1t(%BloodSpvBuf %h${k}, i32 %index)\n")
+        out.push("  %v${k} = load volatile i32, ptr addrspace(11) %p${k}, align 4\n  br label %join\n")
+    }
+    out.push("join:\n  %v = phi i32 ")
+    for k in 0u64..16u64 { if k > 0u64 { out.push(", ") }; out.push("[ %v${k}, %b${k} ]") }
+    out.push("\n  ret i32 %v\nbad:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
+}
+
+/// SPIR-V device helpers behind `std.gpu`: Vulkan subgroup/workgroup builtins, 16 descriptor
+/// buffer bindings in set 0 (constant-folded by opt/LTO to the bindings a kernel uses), 4 KiB
+/// Workgroup storage, and single-precision math.
+priv fn push_spirv_gpu_helpers(mut out: str) {
+    out.push("declare i32 @llvm.spv.flattened.thread.id.in.group()\n")
+    out.push("declare i32 @llvm.spv.workgroup.size(i32)\n")
+    out.push("declare i32 @llvm.spv.group.id.i32(i32)\n")
+    out.push("declare void @llvm.spv.group.memory.barrier.with.group.sync()\n")
+    out.push("declare i32 @llvm.spv.wave.reduce.sum.i32(i32)\n")
+    out.push("declare i32 @llvm.spv.wave.readlane.i32(i32, i32)\n")
+    out.push("declare float @llvm.sqrt.f32(float)\n")
+    out.push("@__blood_gpu_smem = hidden addrspace(3) global [1024 x i32] zeroinitializer, align 4\n")
+    out.push("@__blood_gpu_trap_base = hidden global i64 -1, align 8\n")
+    out.push("@__blood_gpu_trap_idx = hidden global i64 0, align 8\n\n")
+    spirv_buf_decl(mut out)
+    for k in 0u64..16u64 {
+        let width = if k < 10u64 { 3u64 } else { 4u64 }
+        out.push("@.gpu_b${k} = linkonce_odr unnamed_addr constant [${width} x i8] c\"b${k}\\00\", align 1\n")
+    }
+    out.push("\n")
+    push_spirv_ld_switch(mut out)
+    push_spirv_st_switch(mut out)
+    push_spirv_param_helper(mut out)
+    push_spirv_buffer_ptr(mut out)
+    out.push("define i64 @__blood_gpu_param_u64(i32 %binding, i32 %index) nounwind alwaysinline {\nentry:\n  %lo = call i32 @__blood_gpu_param_u32(i32 %binding, i32 %index)\n  %idx1 = add i32 %index, 1\n  %hi = call i32 @__blood_gpu_param_u32(i32 %binding, i32 %idx1)\n  %lo64 = zext i32 %lo to i64\n  %hi64 = zext i32 %hi to i64\n  %hi64s = shl i64 %hi64, 32\n  %v = or i64 %lo64, %hi64s\n  ret i64 %v\n}\n\n")
+    out.push("define i32 @__blood_gpu_tid() nounwind alwaysinline {\nentry:\n  %v = call i32 @llvm.spv.flattened.thread.id.in.group()\n  ret i32 %v\n}\n\n")
+    out.push("define i32 @__blood_gpu_ntid() nounwind alwaysinline {\nentry:\n  %v = call i32 @llvm.spv.workgroup.size(i32 0)\n  ret i32 %v\n}\n\n")
+    out.push("define i32 @__blood_gpu_bid_x() nounwind alwaysinline {\nentry:\n  %v = call i32 @llvm.spv.group.id.i32(i32 0)\n  ret i32 %v\n}\n\n")
+    out.push("define i32 @__blood_gpu_bid_y() nounwind alwaysinline {\nentry:\n  %v = call i32 @llvm.spv.group.id.i32(i32 1)\n  ret i32 %v\n}\n\n")
+    out.push("define i32 @__blood_gpu_bid_z() nounwind alwaysinline {\nentry:\n  %v = call i32 @llvm.spv.group.id.i32(i32 2)\n  ret i32 %v\n}\n\n")
+    out.push("define void @__blood_gpu_sync() nounwind alwaysinline {\nentry:\n  call void @llvm.spv.group.memory.barrier.with.group.sync()\n  ret void\n}\n\n")
+    out.push("define void @__blood_gpu_launch_bounds(i32 %max_threads, i32 %min_blocks) nounwind alwaysinline {\nentry:\n  ret void\n}\n\n")
+    out.push("define i32 @__blood_gpu_ld_i32(i64 %base, i64 %idx) nounwind alwaysinline {\nentry:\n  %v = call i32 @__blood_gpu_ld_u32(i64 %base, i64 %idx)\n  ret i32 %v\n}\n\n")
+    out.push("define void @__blood_gpu_st_i32(i64 %base, i64 %idx, i32 %val) nounwind alwaysinline {\nentry:\n  call void @__blood_gpu_st_u32(i64 %base, i64 %idx, i32 %val)\n  ret void\n}\n\n")
+    out.push("define float @__blood_gpu_ld_f32(i64 %base, i64 %idx) nounwind alwaysinline {\nentry:\n  %w = call i32 @__blood_gpu_ld_u32(i64 %base, i64 %idx)\n  %v = bitcast i32 %w to float\n  ret float %v\n}\n\n")
+    out.push("define void @__blood_gpu_st_f32(i64 %base, i64 %idx, float %val) nounwind alwaysinline {\nentry:\n  %w = bitcast float %val to i32\n  call void @__blood_gpu_st_u32(i64 %base, i64 %idx, i32 %w)\n  ret void\n}\n\n")
+    out.push("define i32 @__blood_gpu_ld_byte(i64 %base, i64 %idx) nounwind alwaysinline {\nentry:\n  %word = lshr i64 %idx, 2\n  %rem = and i64 %idx, 3\n  %sh64 = shl i64 %rem, 3\n  %sh = trunc i64 %sh64 to i32\n  %w = call i32 @__blood_gpu_ld_u32(i64 %base, i64 %word)\n  %v = lshr i32 %w, %sh\n  %z = and i32 %v, 255\n  ret i32 %z\n}\n\n")
+    out.push("define float @__blood_gpu_ld_half_f32(i64 %base, i64 %idx) nounwind alwaysinline {\nentry:\n  %word = lshr i64 %idx, 1\n  %rem = and i64 %idx, 1\n  %sh64 = shl i64 %rem, 4\n  %sh = trunc i64 %sh64 to i32\n  %w = call i32 @__blood_gpu_ld_u32(i64 %base, i64 %word)\n  %v = lshr i32 %w, %sh\n  %h16 = trunc i32 %v to i16\n  %h = bitcast i16 %h16 to half\n  %f = fpext half %h to float\n  ret float %f\n}\n\n")
+    out.push("define i32 @__blood_gpu_smem_ld_u32(i32 %idx) nounwind alwaysinline {\nentry:\n  %idx64 = zext i32 %idx to i64\n  %q = getelementptr i32, ptr addrspace(3) @__blood_gpu_smem, i64 %idx64\n  %v = load volatile i32, ptr addrspace(3) %q, align 4\n  ret i32 %v\n}\n\n")
+    out.push("define void @__blood_gpu_smem_st_u32(i32 %idx, i32 %val) nounwind alwaysinline {\nentry:\n  %idx64 = zext i32 %idx to i64\n  %q = getelementptr i32, ptr addrspace(3) @__blood_gpu_smem, i64 %idx64\n  store volatile i32 %val, ptr addrspace(3) %q, align 4\n  ret void\n}\n\n")
+    out.push("define i32 @__blood_gpu_smem_ld_i32(i32 %idx) nounwind alwaysinline {\nentry:\n  %v = call i32 @__blood_gpu_smem_ld_u32(i32 %idx)\n  ret i32 %v\n}\n\n")
+    out.push("define void @__blood_gpu_smem_st_i32(i32 %idx, i32 %val) nounwind alwaysinline {\nentry:\n  call void @__blood_gpu_smem_st_u32(i32 %idx, i32 %val)\n  ret void\n}\n\n")
+    out.push("define float @__blood_gpu_smem_ld_f32(i32 %idx) nounwind alwaysinline {\nentry:\n  %w = call i32 @__blood_gpu_smem_ld_u32(i32 %idx)\n  %v = bitcast i32 %w to float\n  ret float %v\n}\n\n")
+    out.push("define void @__blood_gpu_smem_st_f32(i32 %idx, float %val) nounwind alwaysinline {\nentry:\n  %w = bitcast float %val to i32\n  call void @__blood_gpu_smem_st_u32(i32 %idx, i32 %w)\n  ret void\n}\n\n")
+    out.push("define float @__blood_gpu_fdiv_f32(float %a, float %b) nounwind alwaysinline {\nentry:\n  %q = fdiv float %a, %b\n  ret float %q\n}\n\n")
+    out.push("define float @__blood_gpu_sqrt_f32(float %a) nounwind alwaysinline {\nentry:\n  %q = call float @llvm.sqrt.f32(float %a)\n  ret float %q\n}\n\n")
+    out.push("define float @__blood_gpu_rsqrt_f32(float %a) nounwind alwaysinline {\nentry:\n  %s = call float @llvm.sqrt.f32(float %a)\n  %q = fdiv float 1.0, %s\n  ret float %q\n}\n\n")
+    out.push("define ptr addrspace(11) @__blood_gpu_buffer_idx_ptr(i32 %binding, i32 %index) nounwind alwaysinline {\nentry:\n  switch i32 %binding, label %bad [\n")
+    for k in 0u64..16u64 { out.push("    i32 ${k}, label %b${k}\n") }
+    out.push("  ]\n")
+    for k in 0u64..16u64 {
+        out.push("b${k}:\n")
+        out.push("  %h${k} = call %BloodSpvBuf @llvm.spv.resource.handlefrombinding.tspirv.VulkanBuffer_a0i32_12_1t(i32 0, i32 ${k}, i32 1, i32 0, ptr @.gpu_b${k})\n")
+        out.push("  %p${k} = call ptr addrspace(11) @llvm.spv.resource.getpointer.p11.tspirv.VulkanBuffer_a0i32_12_1t(%BloodSpvBuf %h${k}, i32 %index)\n")
+        out.push("  ret ptr addrspace(11) %p${k}\n")
+    }
+    out.push("bad:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
+    out.push("define void @__blood_gpu_set_trap(i64 %base, i64 %idx) nounwind alwaysinline {\nentry:\n  store i64 %base, ptr @__blood_gpu_trap_base, align 8\n  store i64 %idx, ptr @__blood_gpu_trap_idx, align 8\n  ret void\n}\n\n")
+    out.push("define void @__blood_gpu_trap() nounwind alwaysinline {\nentry:\n  %b = load i64, ptr @__blood_gpu_trap_base, align 8\n  %z = icmp eq i64 %b, -1\n  br i1 %z, label %done, label %write\nwrite:\n  %i = load i64, ptr @__blood_gpu_trap_idx, align 8\n  %b32 = trunc i64 %b to i32\n  %i32 = trunc i64 %i to i32\n  %p = call ptr addrspace(11) @__blood_gpu_buffer_idx_ptr(i32 %b32, i32 %i32)\n  store volatile i32 1, ptr addrspace(11) %p, align 4\n  br label %done\ndone:\n  ret void\n}\n\n")
+    out.push("define i32 @__blood_gpu_wave_sum_u32(i32 %v) nounwind alwaysinline {\nentry:\n  %s = call i32 @llvm.spv.wave.reduce.sum.i32(i32 %v)\n  ret i32 %s\n}\n\n")
+    out.push("define i32 @__blood_gpu_wave_readlane_u32(i32 %v, i32 %lane) nounwind alwaysinline {\nentry:\n  %r = call i32 @llvm.spv.wave.readlane.i32(i32 %v, i32 %lane)\n  ret i32 %r\n}\n\n")
+}
+
+/// AMDGCN device code has no host OS, libc, or TLS.
+/// compiler can reference: no-op init and export hooks, and cold failure handlers that lower to
+/// `llvm.trap`. Non-void hooks that device code must not reach also trap.
+priv fn write_amdgcn_rt(rt: RtInput) -> str fails { BodyGap } {
+    let target = rt_input_target(rt)?
+    let out: str = str_cap_seed(4096u64, "source_filename = \"blood\"\n")
+    push_target_header(mut out, target, rt.target)
+    out.push("declare void @llvm.trap() cold noreturn nounwind\n")
+    for row in RT_SIGS {
+        let RtShape.Function { ret, params, attrs } = row.shape else { continue }
+        let sym = row.sym
+        let noop = sym == "@__blood_rt_init" || sym == "@__blood_rt_thread_init"
+            || sym == "@__blood_export_enter" || sym == "@__blood_export_leave"
+            || sym == "@__blood_arena_restore" || sym == "@__blood_arena_link_drop"
+            || sym == "@__blood_arena_foreign_exit" || sym == "@__blood_cell_free"
+            || sym == "@__blood_cell_drop" || sym == "@__blood_schedule_drop"
+            || sym == "@__blood_schedule_clone" || sym == "@__blood_unwind_write"
+            || sym == "@__blood_crash_handler" || sym == "@blood_rt_run_job"
+            || sym == "@__blood_rt_state_get" || sym == "@__blood_rt_state_set"
+        if sym == "@__blood_rt_state_get" {
+            out.push("define hidden i64 @__blood_rt_state_get(i8 %slot) nounwind {\nentry:\n  ret i64 0\n}\n\n")
+        } else if noop && ret == "void" {
+            out.push("define hidden void ${sym}(${params})${attrs} {\nentry:\n  ret void\n}\n\n")
+        } else {
+            out.push("define hidden ${ret} ${sym}(${params})${attrs} {\nentry:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
+        }
+    }
+    push_amdgcn_gpu_helpers(mut out)
+    amdgcn_lower_ir(out)
+}
+
+/// Device helpers behind `std.gpu`: AMDGCN work-item/workgroup ids, barrier, global and shared
+/// memory access, wave reductions, and single-precision math. Global buffer bindings arrive as
+/// addresses in kernel arguments and are used in the global address space (1); shared memory is
+/// one internal 4 KiB workgroup array in address space (3).
+priv fn push_amdgcn_gpu_helpers(mut out: str) {
+    out.push("declare i32 @llvm.amdgcn.workitem.id.x()\n")
+    out.push("declare i32 @llvm.amdgcn.workgroup.id.x()\n")
+    out.push("declare i32 @llvm.amdgcn.workgroup.id.y()\n")
+    out.push("declare i32 @llvm.amdgcn.workgroup.id.z()\n")
+    out.push("declare ptr addrspace(4) @llvm.amdgcn.implicitarg.ptr()\n")
+    out.push("declare void @llvm.amdgcn.s.barrier()\n")
+    out.push("declare i32 @llvm.amdgcn.wave.reduce.add.i32(i32, i32)\n")
+    out.push("declare i32 @llvm.amdgcn.readlane.i32(i32, i32)\n")
+    out.push("declare float @llvm.sqrt.f32(float)\n")
+    out.push("@__blood_argc = hidden global i32 0, align 4\n")
+    out.push("@__blood_argv = hidden global ptr null, align 8\n")
+    out.push("@__blood_environ = hidden global ptr null, align 8\n")
+    out.push("@__blood_gpu_smem = hidden addrspace(3) global [1024 x i32] undef, align 4\n")
+    out.push("@__blood_gpu_trap_ptr = hidden global ptr addrspace(1) null, align 8\n\n")
+    out.push("define i32 @__blood_gpu_tid() nounwind {\nentry:\n  %v = call i32 @llvm.amdgcn.workitem.id.x()\n  ret i32 %v\n}\n\n")
+    out.push("define i32 @__blood_gpu_ntid() nounwind {\nentry:\n  %p = call ptr addrspace(4) @llvm.amdgcn.implicitarg.ptr()\n  %q = getelementptr i8, ptr addrspace(4) %p, i32 12\n  %v = load i16, ptr addrspace(4) %q, align 2\n  %z = zext i16 %v to i32\n  ret i32 %z\n}\n\n")
+    out.push("define i32 @__blood_gpu_bid_x() nounwind {\nentry:\n  %v = call i32 @llvm.amdgcn.workgroup.id.x()\n  ret i32 %v\n}\n\n")
+    out.push("define i32 @__blood_gpu_bid_y() nounwind {\nentry:\n  %v = call i32 @llvm.amdgcn.workgroup.id.y()\n  ret i32 %v\n}\n\n")
+    out.push("define i32 @__blood_gpu_bid_z() nounwind {\nentry:\n  %v = call i32 @llvm.amdgcn.workgroup.id.z()\n  ret i32 %v\n}\n\n")
+    out.push("define void @__blood_gpu_sync() nounwind {\nentry:\n  fence syncscope(\"workgroup\") release\n  call void @llvm.amdgcn.s.barrier()\n  fence syncscope(\"workgroup\") acquire\n  ret void\n}\n\n")
+    out.push("define void @__blood_gpu_launch_bounds(i32 %max_threads, i32 %min_blocks) nounwind {\nentry:\n  ret void\n}\n\n")
+    out.push("define i32 @__blood_gpu_ld_u32(i64 %base, i64 %idx) nounwind {\nentry:\n  %p = inttoptr i64 %base to ptr addrspace(1)\n  %q = getelementptr i32, ptr addrspace(1) %p, i64 %idx\n  %v = load i32, ptr addrspace(1) %q, align 4\n  ret i32 %v\n}\n\n")
+    out.push("define void @__blood_gpu_st_u32(i64 %base, i64 %idx, i32 %val) nounwind {\nentry:\n  %p = inttoptr i64 %base to ptr addrspace(1)\n  %q = getelementptr i32, ptr addrspace(1) %p, i64 %idx\n  store i32 %val, ptr addrspace(1) %q, align 4\n  ret void\n}\n\n")
+    out.push("define i32 @__blood_gpu_ld_i32(i64 %base, i64 %idx) nounwind {\nentry:\n  %p = inttoptr i64 %base to ptr addrspace(1)\n  %q = getelementptr i32, ptr addrspace(1) %p, i64 %idx\n  %v = load i32, ptr addrspace(1) %q, align 4\n  ret i32 %v\n}\n\n")
+    out.push("define void @__blood_gpu_st_i32(i64 %base, i64 %idx, i32 %val) nounwind {\nentry:\n  %p = inttoptr i64 %base to ptr addrspace(1)\n  %q = getelementptr i32, ptr addrspace(1) %p, i64 %idx\n  store i32 %val, ptr addrspace(1) %q, align 4\n  ret void\n}\n\n")
+    out.push("define float @__blood_gpu_ld_f32(i64 %base, i64 %idx) nounwind {\nentry:\n  %p = inttoptr i64 %base to ptr addrspace(1)\n  %q = getelementptr float, ptr addrspace(1) %p, i64 %idx\n  %v = load float, ptr addrspace(1) %q, align 4\n  ret float %v\n}\n\n")
+    out.push("define void @__blood_gpu_st_f32(i64 %base, i64 %idx, float %val) nounwind {\nentry:\n  %p = inttoptr i64 %base to ptr addrspace(1)\n  %q = getelementptr float, ptr addrspace(1) %p, i64 %idx\n  store float %val, ptr addrspace(1) %q, align 4\n  ret void\n}\n\n")
+    out.push("define float @__blood_gpu_ld_half_f32(i64 %base, i64 %idx) nounwind {\nentry:\n  %p = inttoptr i64 %base to ptr addrspace(1)\n  %q = getelementptr half, ptr addrspace(1) %p, i64 %idx\n  %h = load half, ptr addrspace(1) %q, align 2\n  %v = fpext half %h to float\n  ret float %v\n}\n\n")
+    out.push("define i32 @__blood_gpu_ld_byte(i64 %base, i64 %idx) nounwind {\nentry:\n  %p = inttoptr i64 %base to ptr addrspace(1)\n  %q = getelementptr i8, ptr addrspace(1) %p, i64 %idx\n  %v = load i8, ptr addrspace(1) %q, align 1\n  %z = zext i8 %v to i32\n  ret i32 %z\n}\n\n")
+    out.push("define i32 @__blood_gpu_smem_ld_u32(i32 %idx) nounwind {\nentry:\n  %q = getelementptr [1024 x i32], ptr addrspace(3) @__blood_gpu_smem, i32 0, i32 %idx\n  %v = load i32, ptr addrspace(3) %q, align 4\n  ret i32 %v\n}\n\n")
+    out.push("define void @__blood_gpu_smem_st_u32(i32 %idx, i32 %val) nounwind {\nentry:\n  %q = getelementptr [1024 x i32], ptr addrspace(3) @__blood_gpu_smem, i32 0, i32 %idx\n  store i32 %val, ptr addrspace(3) %q, align 4\n  ret void\n}\n\n")
+    out.push("define i32 @__blood_gpu_smem_ld_i32(i32 %idx) nounwind {\nentry:\n  %q = getelementptr [1024 x i32], ptr addrspace(3) @__blood_gpu_smem, i32 0, i32 %idx\n  %v = load i32, ptr addrspace(3) %q, align 4\n  ret i32 %v\n}\n\n")
+    out.push("define void @__blood_gpu_smem_st_i32(i32 %idx, i32 %val) nounwind {\nentry:\n  %q = getelementptr [1024 x i32], ptr addrspace(3) @__blood_gpu_smem, i32 0, i32 %idx\n  store i32 %val, ptr addrspace(3) %q, align 4\n  ret void\n}\n\n")
+    out.push("define float @__blood_gpu_smem_ld_f32(i32 %idx) nounwind {\nentry:\n  %q = getelementptr [1024 x i32], ptr addrspace(3) @__blood_gpu_smem, i32 0, i32 %idx\n  %v = load float, ptr addrspace(3) %q, align 4\n  ret float %v\n}\n\n")
+    out.push("define void @__blood_gpu_smem_st_f32(i32 %idx, float %val) nounwind {\nentry:\n  %q = getelementptr [1024 x i32], ptr addrspace(3) @__blood_gpu_smem, i32 0, i32 %idx\n  store float %val, ptr addrspace(3) %q, align 4\n  ret void\n}\n\n")
+    out.push("define float @__blood_gpu_fdiv_f32(float %a, float %b) nounwind {\nentry:\n  %q = fdiv float %a, %b\n  ret float %q\n}\n\n")
+    out.push("define float @__blood_gpu_sqrt_f32(float %a) nounwind {\nentry:\n  %q = call float @llvm.sqrt.f32(float %a)\n  ret float %q\n}\n\n")
+    out.push("define float @__blood_gpu_rsqrt_f32(float %a) nounwind {\nentry:\n  %s = call float @llvm.sqrt.f32(float %a)\n  %q = fdiv float 1.0, %s\n  ret float %q\n}\n\n")
+    out.push("define void @__blood_gpu_set_trap(i64 %base, i64 %idx) nounwind {\nentry:\n  %p = inttoptr i64 %base to ptr addrspace(1)\n  %q = getelementptr i32, ptr addrspace(1) %p, i64 %idx\n  store ptr addrspace(1) %q, ptr @__blood_gpu_trap_ptr, align 8\n  ret void\n}\n\n")
+    out.push("define void @__blood_gpu_trap() nounwind {\nentry:\n  %p = load ptr addrspace(1), ptr @__blood_gpu_trap_ptr, align 8\n  %z = icmp eq ptr addrspace(1) %p, null\n  br i1 %z, label %done, label %write\nwrite:\n  store volatile i32 1, ptr addrspace(1) %p, align 4\n  br label %done\ndone:\n  ret void\n}\n\n")
+    out.push("define i32 @__blood_gpu_wave_sum_u32(i32 %v) nounwind {\nentry:\n  %s = call i32 @llvm.amdgcn.wave.reduce.add.i32(i32 %v, i32 0)\n  ret i32 %s\n}\n\n")
+    out.push("define i32 @__blood_gpu_wave_readlane_u32(i32 %v, i32 %lane) nounwind {\nentry:\n  %r = call i32 @llvm.amdgcn.readlane.i32(i32 %v, i32 %lane)\n  ret i32 %r\n}\n\n")
+}
+
 /// Maximum byte length of a flat, relocation-free baked constant mirrored into `Release`
 /// function shards as `available_externally hidden constant` so LLVM can fold loads without
 /// LTO while emitting no duplicate `.rodata` bytes.
