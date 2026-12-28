@@ -381,7 +381,7 @@ fn direct_link_command(
                 Option.None => Option.None,
             }
         }
-        compiler.ObjFormat.Wasm => .None
+        compiler.ObjFormat.Wasm | compiler.ObjFormat.Spv => .None
     }
 }
 

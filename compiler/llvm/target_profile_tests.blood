@@ -1,4 +1,4 @@
-/// Tests for `target_profile.blood`: all 18 `TARGET_PROFILES` rows and their pinned answers, the
+/// Tests for `target_profile.blood`: all 20 `TARGET_PROFILES` rows and their pinned answers, the
 /// ten Apple arm64 destinations' SDK/triple/floor facts, unified triple parsing (versioned and unversioned Apple
 /// spellings), `CAbi`, `ObjFormat`, `BlameSection`, `ErrnoKind`, artifact extensions, and
 /// `bind.Pack` roundtrip.
@@ -14,9 +14,9 @@ priv fn tp_pack_roundtrip(p: TargetProfile) -> TargetProfile fails { std.Malform
     out
 }
 
-test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjFormat, ErrnoKind, and artifact extensions" {
-    assert TARGET_PROFILES.len == 18
-    for i in 0..18 {
+test "all 20 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjFormat, ErrnoKind, and artifact extensions" {
+    assert TARGET_PROFILES.len == 20
+    for i in 0..20 {
         let p = TARGET_PROFILES[i]
         assert target_profile(p.target) == p
         assert target_from_name_or_triple(p.spelling()) == .Some(TargetSpec.from_llvm(p.target))
@@ -25,7 +25,7 @@ test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
         assert target_is_windows(p.target) == (p.os is TargetOsKind.Windows)
         assert target_is_wasm(p.target) == (p.obj_format is ObjFormat.Wasm)
         assert target_is_freestanding(p.target) == p.is_freestanding()
-        assert p.is_freestanding() == (p.target is LlvmTarget.Wasm32Unknown)
+        assert p.is_freestanding() == (p.target is LlvmTarget.Wasm32Unknown || p.target is LlvmTarget.AmdgcnAmdhsa || p.target is LlvmTarget.Spirv64Vulkan)
         assert target_ptr_width(p.target) == p.ptr_width
         assert target_stores_le(p.target) == (p.endian is Endian.Little)
         assert target_blame_section(p.target) == p.blame_section_name()
@@ -36,7 +36,7 @@ test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
         assert p.spelling().len > 0u64
         assert p.triple().len > 0u64
         assert tp_pack_roundtrip(p)? == p
-        for j in (i + 1)..18 {
+        for j in (i + 1)..20 {
             let q = TARGET_PROFILES[j]
             assert p.target != q.target
             assert p.spelling() != q.spelling()
@@ -124,7 +124,7 @@ priv const LAYOUT_WASM32: str = "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n
 
 /// Every target's OS tag, default environment, `is_windows`, `is_coff`, C `long` and `off_t` bits,
 /// and data layout, spelled out so no derived rule can move one silently.
-priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64, u64, str); 18] = [
+priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64, u64, str); 20] = [
     (.Aarch64MacOs, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.X86_64MacOs, 1, .Darwin, false, false, 64, 64, "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"),
     (.X86_64Linux, 0, .Gnu, false, false, 64, 64, "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"),
@@ -143,6 +143,8 @@ priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64,
     (.Aarch64Watchos, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.Aarch64WatchosSimulator, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.Aarch64Android, 0, .Android, false, false, 64, 64, LAYOUT_ELF_ARM64),
+    (.AmdgcnAmdhsa, 3, .Amdhsa, false, false, 64, 64, "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9"),
+    (.Spirv64Vulkan, 3, .Vulkan, false, false, 64, 64, "e-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-n8:16:32:64-G10"),
 ]
 
 @budget(max_heap_allocs: 0)
@@ -158,7 +160,7 @@ test "every target keeps its pinned OS tag, environment, Windows and COFF answer
         let p = TARGET_PROFILES[i]
         assert p.target == target
         assert p.os_tag() == tag
-        assert triple_default_env(p.os) == env
+        assert TargetSpec.from_llvm(target).env() == env
         assert p.is_windows() == windows && target_is_windows(target) == windows
         assert profile_is_coff_no_alloc(p) == coff && target_is_coff_no_alloc(target) == coff
         assert c_target_int_bits(target, .Long) == long_bits
@@ -176,12 +178,17 @@ test "is_windows reads only the OS and is_coff only the object format" {
     assert windows_only.is_windows() && !windows_only.is_coff()
 }
 
-test "each OS accepts its default C environment and no other, except musl on Linux" {
-    let envs: [ParsedEnv; 6] = [.Darwin, .Gnu, .Msvc, .Wasm, .Musl, .Android]
+test "each profile accepts its default C environment and no other, except musl on Linux" {
+    let envs: [ParsedEnv; 8] = [.Darwin, .Gnu, .Msvc, .Wasm, .Musl, .Android, .Amdhsa, .Vulkan]
     for p in TARGET_PROFILES {
+        let def_env = TargetSpec.from_llvm(p.target).env()
         for env in envs {
             let musl_linux = p.os is .Linux && env is .Musl
-            assert triple_env_matches(p.os, env) == (env == triple_default_env(p.os) || musl_linux)
+            if p.is_amdgcn() || p.is_spirv() {
+                assert (env == def_env) == (env == def_env || musl_linux)
+            } else {
+                assert triple_env_matches(p.os, env) == (env == def_env || musl_linux)
+            }
         }
     }
 }

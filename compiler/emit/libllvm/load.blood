@@ -37,6 +37,8 @@ priv fn libllvm_arch_name(a: compiler.TargetArch) -> str {
         .X86_64 => "X86"
         .Aarch64 => "AArch64"
         .Wasm32 => "WebAssembly"
+        .Amdgcn => "AMDGPU"
+        .Spirv => "SPIRV"
     }
 }
 
@@ -45,6 +47,8 @@ priv fn libllvm_arch_bit(a: compiler.TargetArch) -> u32 {
         .X86_64 => 1u32
         .Aarch64 => 2u32
         .Wasm32 => 4u32
+        .Amdgcn => 8u32
+        .Spirv => 16u32
     }
 }
 

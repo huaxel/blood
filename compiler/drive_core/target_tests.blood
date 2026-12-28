@@ -1,5 +1,5 @@
 /// Tests for `target.blood`: projection parity with `compiler/codegen/target_profile.blood` across
-/// all eighteen `TARGET_PROFILES` rows and both Linux musl environments, short-name/triple/Pack
+/// all twenty `TARGET_PROFILES` rows and both Linux musl environments, short-name/triple/Pack
 /// round-trips, negative parsing refusals, and platform-specific manifest native inputs.
 namespace blood.drive_core;
 
@@ -74,6 +74,8 @@ priv fn target_test_cases() -> Vec<TargetSpecCase> {
             triple: "arm64-apple-watchos10.4-simulator",
         },
         TargetSpecCase { target: ANDROID_ARM64, llvm_target: compiler.LlvmTarget.Aarch64Android, arch: compiler.TargetArch.Aarch64, os: compiler.TargetOsKind.Android, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Android, short: "android-arm64", triple: "aarch64-unknown-linux-android28" },
+        TargetSpecCase { target: AMDGCN_AMDHSA, llvm_target: compiler.LlvmTarget.AmdgcnAmdhsa, arch: compiler.TargetArch.Amdgcn, os: compiler.TargetOsKind.Unknown, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Amdhsa, short: "amdgcn-amdhsa", triple: "amdgcn-amd-amdhsa" },
+        TargetSpecCase { target: SPIRV64_VULKAN, llvm_target: compiler.LlvmTarget.Spirv64Vulkan, arch: compiler.TargetArch.Spirv, os: compiler.TargetOsKind.Unknown, obj_format: compiler.ObjFormat.Spv, env: compiler.ParsedEnv.Vulkan, short: "spirv-vulkan", triple: "spirv-unknown-vulkan" },
     ]
 }
 
@@ -142,6 +144,14 @@ test "every target's short name and canonical triple parse back to the same targ
     assert ANDROID_ARM64.triple() == "aarch64-unknown-linux-android28"
     assert ANDROID_ARM64.is_elf() && !ANDROID_ARM64.is_apple() && !ANDROID_ARM64.is_windows() && !ANDROID_ARM64.is_wasm() && !ANDROID_ARM64.is_musl()
     assert ANDROID_ARM64.is_android() && !LINUX_ARM64.is_android()
+    assert AMDGCN_AMDHSA.is_amdgcn() && AMDGCN_AMDHSA.is_elf() && AMDGCN_AMDHSA.profile().is_freestanding()
+    assert !AMDGCN_AMDHSA.is_apple() && !AMDGCN_AMDHSA.is_windows() && !AMDGCN_AMDHSA.is_wasm() && !AMDGCN_AMDHSA.is_musl()
+    assert Target.parse("amdgcn-amd-amdhsa")? == AMDGCN_AMDHSA
+    assert SPIRV64_VULKAN.is_spirv() && !SPIRV64_VULKAN.is_elf() && SPIRV64_VULKAN.profile().is_freestanding()
+    assert !SPIRV64_VULKAN.is_apple() && !SPIRV64_VULKAN.is_windows() && !SPIRV64_VULKAN.is_wasm()
+    assert Target.parse("spirv-unknown-vulkan")? == SPIRV64_VULKAN
+    assert Target.parse("spirv64-unknown-vulkan")? == SPIRV64_VULKAN
+    assert Target.parse("spirv1.6-unknown-vulkan1.3-compute")? == SPIRV64_VULKAN
 }
 
 @budget(max_heap_allocs: 0)
@@ -469,7 +479,7 @@ test "invalid names, bare architectures and unsupported combinations fail Target
     }
 }
 
-test "all twenty canonical targets differ in equality, ordering, hash, Show, triple and Pack bytes" {
+test "all twenty-two canonical targets differ in equality, ordering, hash, Show, triple and Pack bytes" {
     let a: Target = Target.parse("macos-arm64")?
     let b: Target = Target.parse("aarch64-apple-darwin")?
     assert a == b
@@ -481,7 +491,7 @@ test "all twenty canonical targets differ in equality, ordering, hash, Show, tri
     assert !(MACOS_ARM64 == MACOS_X64)
 
     let all = target_test_all_canonical()
-    assert all.len() == 20
+    assert all.len() == 22
     for i in 0..all.len() {
         let ti = all[i]
         assert Target.parse(ti.triple())? == ti

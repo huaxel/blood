@@ -54,11 +54,15 @@ pub const WASM32_UNKNOWN: Target = Target { spec: compiler.TargetSpec.wasm32(.Fr
 pub const WASM32_WASI: Target = Target { spec: compiler.TargetSpec.wasm32(.WasiP1) }
 /// ARM64 Android, API 28+ (Bionic libc).
 pub const ANDROID_ARM64: Target = Target { spec: .Android }
+/// AMDGCN GPU code object (`amdgcn-amd-amdhsa`); select the GPU with `--cpu` (e.g. `gfx1151`).
+pub const AMDGCN_AMDHSA: Target = Target { spec: .AmdgcnAmdhsa }
+/// Vulkan SPIR-V compute module (`spirv-unknown-vulkan`).
+pub const SPIRV64_VULKAN: Target = Target { spec: .Spirv64Vulkan }
 
 /// Why `Target.parse` rejected its text: it names no target Blood builds for.
 @derive(std.Eq, std.Show)
 pub enum TargetInvalid {
-    /// `text` is neither one of the eighteen short names nor a triple of a supported target.
+    /// `text` is neither one of the twenty short names nor a triple of a supported target.
     Unrecognized { text: str },
 }
 
@@ -158,7 +162,19 @@ pub fn Target.is_android(t: Target) -> bool {
     t.os() is compiler.TargetOsKind.Android
 }
 
-/// The target `text` names: one of the eighteen short names (`macos-arm64`, `wasm32-wasi`,
+/// Whether `t` emits AMDGCN GPU code.
+@budget(max_heap_allocs: 0)
+pub fn Target.is_amdgcn(t: Target) -> bool {
+    t.arch() is compiler.TargetArch.Amdgcn
+}
+
+/// Whether `t` emits Vulkan SPIR-V compute modules.
+@budget(max_heap_allocs: 0)
+pub fn Target.is_spirv(t: Target) -> bool {
+    t.arch() is compiler.TargetArch.Spirv
+}
+
+/// The target `text` names: one of the twenty short names (`macos-arm64`, `wasm32-wasi`,
 /// `ios-arm64`, `ios-sim-arm64`, `maccatalyst-arm64`, `tvos-sim-arm64`, `watchos-arm64`, ...),
 /// one of the three bare WebAssembly spellings (`wasm32`, `wasi`, `wasip1`), or an LLVM triple
 /// (`aarch64-apple-darwin`, `arm64-apple-tvos17.4`, `arm64-apple-ios17.4-macabi`,

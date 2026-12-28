@@ -175,7 +175,7 @@ priv fn loc_section_name(target: LlvmTarget) -> Option<str> {
     match p.obj_format {
         .MachO => Option.Some("__TEXT,__blood_loc,cstring_literals"),
         .Elf => Option.Some(".blood_loc"),
-        .Coff | .Wasm => Option.None,
+        .Coff | .Wasm | .Spv => Option.None,
     }
 }
 
@@ -209,7 +209,7 @@ priv fn site_section_parts(sym: str, target: LlvmTarget) -> (str, str) {
             ("$$${raw} = comdat any\n", ", section \"$sec\", comdat")
         }
         .MachO => ("", ", section \"$sec\""),
-        .Coff | .Wasm => ("", ""),
+        .Coff | .Wasm | .Spv => ("", ""),
     }
 }
 

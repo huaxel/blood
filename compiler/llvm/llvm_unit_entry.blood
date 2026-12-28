@@ -56,7 +56,7 @@ priv fn entry_test_done_open_flags(target: LlvmTarget) -> Option<i32> {
             .Some(std.os.O_WRONLY | LINUX_O_CREAT | LINUX_O_EXCL | LINUX_O_CLOEXEC | std.os.o_nofollow_for(true, .X86_64))
         .Aarch64Linux | .Aarch64Android =>
             .Some(std.os.O_WRONLY | LINUX_O_CREAT | LINUX_O_EXCL | LINUX_O_CLOEXEC | std.os.o_nofollow_for(true, .Aarch64))
-        .X86_64Windows | .Aarch64Windows | .Wasm32Unknown | .Wasm32Wasi => .None
+        .X86_64Windows | .Aarch64Windows | .Wasm32Unknown | .Wasm32Wasi | .AmdgcnAmdhsa | .Spirv64Vulkan => .None
     }
 }
 
@@ -844,7 +844,7 @@ priv fn push_entry_arena_lazy(mut out: str, pal: u64) {
 }
 
 priv fn push_entry_main_tail(mut out: str, ec: str, arena: EntryArena, arena_sym: Option<UnitSym>, buf_flush: Option<UnitSym>, test_done: EntryTestDone, target: LlvmTarget) {
-    out.push("  %fl = call i32 @fflush(ptr null)\n")
+    if !(target is LlvmTarget.AmdgcnAmdhsa) { out.push("  %fl = call i32 @fflush(ptr null)\n") }
     if arena is EntryArena.Used {
         let pal = ptr_bytes(target_ptr_width(target))
         let free_ir: str = arena_block_free_ir("%ab_exit", target)
@@ -1322,6 +1322,8 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
     out.push(body)
     out.push(main_ir)
     out.push(unit_attrs_for(unit_unwind_for(target, spec.apple_objc, spec.rt_mode), target, spec.target_attrs))
+    if target_is_amdgcn(target) { return UnitEmission { ir: amdgcn_lower_ir(out), meta } }
+    if target_is_spirv(target) { return UnitEmission { ir: spirv_lower_ir(out), meta } }
     UnitEmission { ir: out, meta }
 }
 

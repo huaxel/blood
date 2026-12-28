@@ -15,6 +15,8 @@ pub enum LlvmEmitMode {
 /// neither construct a symbol table nor allocate a type-spelling cache.
 pub struct EmitMemo {
     abi: AbiMemo
+    /// Target whose pointer/address-space conventions this memo emits for.
+    target: LlvmTarget = LlvmTarget.X86_64Linux
     mode: LlvmEmitMode = LlvmEmitMode.Module
     /// The unit's TLS and shared-definition ledger, inline so every write lands on this memo's own
     /// list; `begin_tracking` turns it on, and `target` is read only while `on` holds.
@@ -85,7 +87,9 @@ pub fn unit_emit_memo_at(m: BirModule, ptr: PtrWidth, move syms: EmitSyms) -> Em
 }
 
 pub fn unit_emit_memo_for(m: BirModule, target: LlvmTarget, move syms: EmitSyms) -> EmitMemo {
-    unit_emit_memo_at(m, target_ptr_width(target), move syms)
+    let memo = unit_emit_memo_at(m, target_ptr_width(target), move syms)
+    memo.target = target
+    memo
 }
 
 pub struct EmitSyms {
@@ -357,6 +361,8 @@ priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGa
     let mode = rt.mode
     if mode is RtMode.Shared { fail BodyGap { reason: "shared runtime is supplied by the host" } }
     let target = rt_input_target(rt)?
+    if target_is_amdgcn(target) { return write_amdgcn_rt(rt)? }
+    if target_is_spirv(target) { return write_spirv_rt(rt)? }
     if target_is_freestanding(target) {
         return match target {
             LlvmTarget.Wasm32Unknown => rt.emit_wasm_rt_ir()?

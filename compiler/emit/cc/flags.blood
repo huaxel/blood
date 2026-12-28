@@ -42,7 +42,9 @@ priv fn emit_cc_cpu_flag_for(target: str, cpu_override: str) -> Option<str> {
         return match spec.arch() {
             .X86_64 => .Some("-march=$ov"),
             .Aarch64 => .Some("-mcpu=$ov"),
+            .Amdgcn => .Some("-mcpu=$ov"),
             .Wasm32 => .Some("-m$ov"),
+            .Spirv => .None,
         }
     }
     // Keep unsupported wasm spellings (e.g. wasm64) aligned with `cc_cross_arch_cpu_override_ok`.
@@ -161,6 +163,7 @@ priv fn target_forward_flags(p: compiler.TargetProfile) -> Vec<str> {
     if p.is_windows() { out.push(WINDOWS_UCRT_FLAG.clone()) }
     for f in REPRO_COMP_DIR_FLAGS { out.push(f.clone()) }
     if p.is_coff() { out.push(COFF_ZERO_TIMESTAMP_FLAG.clone()) }
+    if p.is_amdgcn() { out.push("-nogpulib") }
     out
 }
 
@@ -193,6 +196,8 @@ priv fn emit_cc_cpu_flags(target: str, resolved: ResolvedCpu, mut out: Vec<str>)
                 }
                 .Aarch64 => out.push(if is_none { "-mcpu=generic" } else { "-mcpu=$cpu" }),
                 .Wasm32 => return,
+                .Amdgcn => out.push(if is_none { "-mcpu=generic" } else { "-mcpu=$cpu" }),
+                .Spirv => return,
             }
             for feat: str in spec.features {
                 out.push("-Xclang")

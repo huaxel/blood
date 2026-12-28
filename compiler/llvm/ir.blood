@@ -909,6 +909,8 @@ pub fn shard_layout(target: LlvmTarget) -> str {
         LlvmTarget.X86_64Windows => "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
         LlvmTarget.Aarch64Windows => "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128-Fn32",
         LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20",
+        LlvmTarget.AmdgcnAmdhsa => "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9",
+        LlvmTarget.Spirv64Vulkan => "e-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-n8:16:32:64-G10",
     }
 }
 
@@ -981,6 +983,8 @@ pub fn shard_finish(assembly: ShardAssembly, cfg: ShardConfig) -> str fails { Bo
         out.push("}\n")
     }
     if module_flags_line.len() > 0 { out.push(module_flags_line) }
+    if target_is_amdgcn(target) { return amdgcn_lower_ir(out) }
+    if target_is_spirv(target) { return spirv_lower_ir(out) }
     out
 }
 
@@ -1038,6 +1042,701 @@ pub fn shard_add_elf_pie_flags(mut assembly: ShardAssembly, target: LlvmTarget, 
     shard_add_row(mut assembly, EmitRow { kind: RowKind.ModuleFlags, key: "", text: "!llvm.module.flags = !{$pic_key, $pie_key}\n" })?
 }
 
+/// AMDGPU's backend cannot select `llvm.threadlocal.address` or generic `alloca`.
+/// Move every `alloca` to the private address space (5), keep the generic-pointer SSA name
+/// through `addrspacecast`, and lower each `llvm.threadlocal.address` call on a plain global
+/// to a zero GEP. Also strips the `thread_local` storage word so an `external` declaration
+/// agrees with the access.
+pub fn amdgcn_lower_ir(ir: str) -> str {
+    let lines = ir.split("\n")
+    let out: Vec<str> = Vec.with_capacity(lines.len() + 8u64)
+    let tls_marker = "call ptr @llvm.threadlocal.address.p0(ptr "
+    for line in lines {
+        let plain = std.text.replace(std.text.replace(line, "thread_local(initialexec)", ""), "thread_local", "")
+        let rewritten = try {
+            let at = std.text.find(plain, tls_marker)?
+            let start = at + tls_marker.len
+            let close = std.text.find_from(plain, ")", start)?
+            let tail = close + 1u64
+            "${plain[0u64..at]}getelementptr inbounds i8, ptr ${plain[start..close]}, i64 0${plain[tail..plain.len]}"
+        } catch {
+            std.NotFound { .. } => plain.clone(),
+        }
+        let parts = rewritten.split(" = alloca ")
+        if parts.len() == 2u64 && !rewritten.contains("addrspace(") {
+            let lhs = parts[0]
+            let rhs = parts[1]
+            let name = std.text.trim(lhs)
+            out.push("${lhs}.p = alloca ${rhs}, addrspace(5)")
+            out.push("${lhs} = addrspacecast ptr addrspace(5) ${name}.p to ptr")
+        } else {
+            out.push(rewritten)
+        }
+    }
+    let lowered = std.text.join(out, "\n")
+    lowered = std.text.replace(lowered, "@printf", "@__blood_host_printf")
+    lowered = std.text.replace(lowered, "@dprintf", "@__blood_host_dprintf")
+    lowered = std.text.replace(lowered, "@snprintf", "@__blood_host_snprintf")
+    amdgcn_apply_launch_bounds(lowered)
+}
+
+/// The symbol name after `@` in an IR definition line, up to its `(`.
+priv fn amdgcn_ir_symbol(line: str) -> Option<str> {
+    let at = try { std.text.find(line, "@")? } catch { std.NotFound { .. } => return Option<str>.None }
+    let rest = line[at + 1u64..line.len()]
+    let end = try { std.text.find(rest, "(")? } catch { std.NotFound { .. } => return Option<str>.None }
+    if end == 0u64 { return Option<str>.None }
+    Option<str>.Some(rest[0u64..end].clone())
+}
+
+/// The first `i32` immediate in an IR call line, or 0 when absent.
+priv fn amdgcn_ir_first_i32(line: str) -> u64 {
+    let at = try { std.text.find(line, "(i32 ")? } catch { std.NotFound { .. } => return 0u64 }
+    let start = at + 5u64
+    let end = start
+    while end < line.len() {
+        let b = line.byte(end)
+        if b >= '0' && b <= '9' { end += 1u64 } else { break }
+    }
+    if end == start { return 0u64 }
+    let bits: u64 = 0u64
+    let i = start
+    while i < end {
+        let d = (line.byte(i) - '0').to_u64()
+        if bits > (std.u64.MAX - d) / 10u64 { return 0u64 }
+        bits = bits * 10u64 + d
+        i += 1u64
+    }
+    bits
+}
+
+/// Replace `std.gpu.launch_bounds(max, min)` calls in kernel bodies with a no-op and set
+/// `amdgpu-flat-work-group-size` on the matching `amdgpu_kernel` wrapper.
+priv fn amdgcn_apply_launch_bounds(ir: str) -> str {
+    let lines = ir.split("\n")
+    let launch: Map<str, u64> = Map.new()
+    let clean: Vec<str> = Vec.with_capacity(lines.len())
+    let cur: str = ""
+    for line in lines {
+        if line.starts_with("define ") {
+            cur = amdgcn_ir_symbol(line) ?? ""
+        }
+        if line.contains("@blood$$std.gpu.launch_bounds$$") && line.contains(" = call ") {
+            let threads = amdgcn_ir_first_i32(line)
+            if cur != "" && threads > 0u64 && threads <= 1024u64 { launch.insert(cur.clone(), threads) }
+            if line.contains(" = call ") {
+                let at = (try { std.text.find(line, " = call ")? } catch { std.NotFound { .. } => 0u64 })
+                if at > 0u64 { clean.push("${line[0u64..at]} = add i8 0, 0") } else { clean.push(line.clone()) }
+            } else { clean.push(line.clone()) }
+        } else { clean.push(line.clone()) }
+    }
+    let kernel_syms: Set<str> = Set.new()
+    let ki: u64 = 0u64
+    while ki < clean.len() {
+        if clean[ki].starts_with("define amdgpu_kernel void @") {
+            let kj = ki + 1u64
+            while kj < clean.len() && !clean[kj].starts_with("}") {
+                let body = clean[kj]
+                if body.contains(" = call ") && body.contains("fastcc i8 @") {
+                    let at = try { std.text.find(body, "fastcc i8 @")? } catch { std.NotFound { .. } => 0u64 }
+                    if at > 0u64 {
+                        let rest = body[at + 11u64..body.len()]
+                        let end = try { std.text.find(rest, "(")? } catch { std.NotFound { .. } => 0u64 }
+                        if end > 0u64 { let _ = kernel_syms.insert(rest[0u64..end].clone()) }
+                    }
+                }
+                kj += 1u64
+            }
+        }
+        ki += 1u64
+    }
+    let out: Vec<str> = Vec.with_capacity(clean.len())
+    let i: u64 = 0u64
+    while i < clean.len() {
+        let line = clean[i]
+        if line.starts_with("define amdgpu_kernel void @") {
+            let bound: Option<u64> = Option<u64>.None
+            let j = i + 1u64
+            while j < clean.len() && !clean[j].starts_with("}") {
+                let body = clean[j]
+                if body.contains(" = call ") && body.contains("fastcc i8 @") {
+                    let at = try { std.text.find(body, "fastcc i8 @")? } catch { std.NotFound { .. } => 0u64 }
+                    if at > 0u64 {
+                        let rest = body[at + 11u64..body.len()]
+                        let end = try { std.text.find(rest, "(")? } catch { std.NotFound { .. } => 0u64 }
+                        if end > 0u64 { bound = launch.get_cloned(rest[0u64..end]) }
+                    }
+                }
+                j += 1u64
+            }
+            match bound {
+                Option.Some(n) => {
+                    let brace = try { std.text.find(line, "{")? } catch { std.NotFound { .. } => line.len() }
+                    let head = line[0u64..brace].clone().trim_end()
+                    out.push("${head} \"amdgpu-flat-work-group-size\"=\"1,${n}\" {")
+                }
+                Option.None => out.push(line.clone())
+            }
+        } else if line.starts_with("define ") {
+            let sym = amdgcn_ir_symbol(line) ?? ""
+            let hot = sym.starts_with("blood$$std.gpu.") || sym.starts_with("__blood_gpu_") || kernel_syms.contains(sym)
+            if hot && !line.contains(" alwaysinline ") {
+                let brace = try { std.text.find(line, "{")? } catch { std.NotFound { .. } => line.len() }
+                if brace > 0u64 && brace < line.len() {
+                    let head = line[0u64..brace].clone().trim_end()
+                    out.push("${head} alwaysinline ${line[brace..line.len()].clone()}")
+                } else { out.push(line.clone()) }
+            } else { out.push(line.clone()) }
+        } else { out.push(line.clone()) }
+        i += 1u64
+    }
+    std.text.join(out, "\n")
+}
+
+/// Find a substring in s or return fallback when absent.
+priv fn spirv_find_or(s: str, needle: str, fallback: u64) -> u64 {
+    try { std.text.find(s, needle)? } catch { std.NotFound { .. } => fallback }
+}
+
+/// Find a substring at or after start or return fallback when absent.
+priv fn spirv_find_from_or(s: str, needle: str, start: u64, fallback: u64) -> u64 {
+    try { std.text.find_from(s, needle, start)? } catch { std.NotFound { .. } => fallback }
+}
+
+/// The byte index of the last space in s, or s.len() when it has none.
+priv fn spirv_last_space(s: str) -> u64 {
+    let i = s.len()
+    while i > 0u64 {
+        i -= 1u64
+        if s.byte(i) == 32u8 { return i }
+    }
+    return s.len()
+}
+
+/// The byte index of the last close paren in s, or s.len() when it has none.
+priv fn spirv_last_rparen(s: str) -> u64 {
+    let i = s.len()
+    while i > 0u64 {
+        i -= 1u64
+        if s.byte(i) == 41u8 { return i }
+    }
+    return s.len()
+}
+
+/// Parse a decimal unsigned integer prefix of s; returns 0 if there are no digits.
+priv fn spirv_parse_u64(s: str) -> u64 {
+    let v: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { break }
+        v = v * 10u64 + (b - 48u8).to_u64()
+        i += 1u64
+    }
+    v
+}
+
+/// The LLVM result type of comparing values of ty (i1 or vector of i1).
+priv fn spirv_cond_ty(ty: str) -> str {
+    if !ty.starts_with("<") { return "i1" }
+    let at = spirv_find_or(ty, " x ", 0u64)
+    if at == 0u64 { return "i1" }
+    "${ty[0u64..at]} x i1>"
+}
+
+/// The zero constant for a value or condition type.
+priv fn spirv_zero(ty: str) -> str {
+    if ty.starts_with("<") { "zeroinitializer" } else if ty == "i1" { "false" } else { "0" }
+}
+
+/// Splat scalar constant v to the element count of LLVM vector type ty, or return v for scalars.
+priv fn spirv_splat(ty: str, v: str) -> str {
+    if !ty.starts_with("<") { return v.clone() }
+    let at = spirv_find_or(ty, " x ", 0u64)
+    if at == 0u64 { return v.clone() }
+    let n = spirv_parse_u64(ty[1u64..at])
+    let elem = ty[at + 3u64..ty.len() - 1u64]
+    let out = "<"
+    for i in 0u64..n {
+        if i > 0u64 { out.push(", ") }
+        out.push(elem); out.push(" "); out.push(v)
+    }
+    out.push(">")
+    out
+}
+
+/// The LLVM type spelling from an intrinsic type suffix (i32 or v8i32).
+priv fn spirv_suffix_ty(suffix: str) -> str {
+    if !suffix.starts_with("v") { return suffix.clone() }
+    let i = 1u64
+    while i < suffix.len() {
+        let b = suffix.byte(i)
+        if b < 48u8 || b > 57u8 { break }
+        i += 1u64
+    }
+    if i == 1u64 || i >= suffix.len() { return suffix.clone() }
+    "<${suffix[1u64..i]} x ${suffix[i..suffix.len()]}>"
+}
+
+/// The element integer width of an LLVM integer type (i32 or vector of i32).
+priv fn spirv_int_bits(ty: str) -> u64 {
+    let start = if ty.starts_with("<") {
+        let at = spirv_find_or(ty, " x i", 0u64)
+        if at == 0u64 { return 0u64 }
+        at + 4u64
+    } else if ty.starts_with("i") { 1u64 } else { return 0u64 }
+    if start >= ty.len() { return 0u64 }
+    spirv_parse_u64(ty[start..ty.len()])
+}
+
+/// The return type token on an LLVM define line.
+priv fn spirv_fn_ret_ty(line: str) -> str {
+    let at = spirv_find_or(line, "@", line.len())
+    if at == line.len() { return "void" }
+    let prefix = std.text.trim(line[0u64..at]).clone()
+    let sp = spirv_last_space(prefix)
+    let ty = if sp < prefix.len() { prefix[sp + 1u64..prefix.len()].clone() } else { prefix.clone() }
+    if ty.ends_with("}") {
+        let i = ty.len()
+        while i > 0u64 {
+            i -= 1u64
+            if ty.byte(i) == 123u8 { return ty[i..ty.len()].clone() }
+        }
+    }
+    ty
+}
+
+/// A zero-value return line for LLVM return type `ty`.
+priv fn spirv_ret_zero(ty: str) -> str {
+    if ty == "void" { return "ret void" }
+    if ty == "float" || ty == "double" || ty == "half" || ty == "x86_fp80" { return "ret ${ty} 0.000000e+00" }
+    if ty.starts_with("ptr") { return "ret ${ty} null" }
+    if ty.starts_with("i") { return "ret ${ty} 0" }
+    "ret ${ty} zeroinitializer"
+}
+
+/// The branch target labels referenced as `label %name` on an LLVM terminator line.
+priv fn spirv_branch_targets(line: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let pos: u64 = 0u64
+    while pos < line.len() {
+        let at = spirv_find_from_or(line, "label %", pos, line.len())
+        if at >= line.len() { break }
+        let start = at + 7u64
+        let end = start
+        while end < line.len() {
+            let b = line.byte(end)
+            if b == 44u8 || b == 32u8 || b == 41u8 { break }
+            end += 1u64
+        }
+        if end > start { out.push(line[start..end].clone()) }
+        if end > at { pos = end } else { pos = at + 1u64 }
+    }
+    out
+}
+
+/// Add explicit SPIR-V selection merges before conditional branches of loop-free functions with
+/// three or more branches. LLVM 22's SPIR-V structurizer mis-nests three chained selections with
+/// early returns; a pre-existing merge at the unified return block keeps the structure valid.
+pub fn spirv_add_selection_merges(ir: str) -> str {
+    let lines = ir.split("\n")
+    let out: Vec<str> = Vec.with_capacity(lines.len() + 16u64)
+    let decl_done = false
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let line = lines[i]
+        if !line.starts_with("define ") {
+            out.push(line.clone())
+            i += 1u64
+            continue
+        }
+        let j = i
+        while j < lines.len() && std.text.trim(lines[j]) != "}" { j += 1u64 }
+        if !decl_done {
+            out.push("declare void @llvm.spv.selection.merge.p0(ptr, i32)")
+            decl_done = true
+        }
+        let fn_atom = line[spirv_find_or(line, "@", 0u64)..spirv_find_from_or(line, "(", spirv_find_or(line, "@", 0u64), line.len())].clone()
+        let labels: Map<str, u64> = Map.new()
+        let branches: Vec<u64> = Vec.new()
+        let ret_label = ""
+        let cur = ""
+        let k = i
+        while k < j {
+            let l = lines[k]
+            let semi = spirv_find_or(l, ";", l.len())
+            let head = std.text.trim(l[0u64..semi]).clone()
+            if !l.starts_with(" ") && head.ends_with(":") {
+                cur = head[0u64..head.len() - 1u64].clone()
+                labels.insert(cur.clone(), k)
+            }
+            if head.starts_with("ret ") || head == "ret void" {
+                if cur != "" { ret_label = cur.clone() }
+            }
+            if head.starts_with("br i1 ") { branches.push(k) }
+            k += 1u64
+        }
+        let use_merges = branches.len() >= 3u64 && ret_label != ""
+        if use_merges {
+            let has_loop = false
+            for bi in 0u64..branches.len() {
+                for tgt in spirv_branch_targets(lines[branches[bi]]) {
+                    if labels.get_cloned(tgt) is Option.Some { value: li } {
+                        if li <= branches[bi] && tgt != ret_label { has_loop = true }
+                    }
+                }
+            }
+            if has_loop { use_merges = false }
+        }
+        let mark: Set<u64> = Set.new()
+        if use_merges {
+            for bi in 0u64..branches.len() { let _ = mark.insert(branches[bi]) }
+        }
+        let m = i
+        while m <= j {
+            if mark.contains(m) {
+                out.push("  call void @llvm.spv.selection.merge.p0(ptr blockaddress(${fn_atom}, %${ret_label}), i32 0)")
+            }
+            out.push(lines[m].clone())
+            m += 1u64
+        }
+        i = j + 1u64
+    }
+    std.text.join(out, "\n")
+}
+
+/// Expand @llvm.(s|u)(add|sub|mul).with.overflow calls into plain arithmetic plus an explicit
+/// overflow boolean, then rewrite the matching extractvalue results. LLVM 22's SPIR-V backend
+/// cannot select with.overflow.
+pub fn spirv_lower_math(ir: str) -> str {
+    let lines = ir.split("\n")
+    let out: Vec<str> = Vec.with_capacity(lines.len() + 32u64)
+    let ovf: Map<str, str> = Map.new()
+    let ret_zero = "ret void"
+    let skip_unreach = false
+    for line in lines {
+        if skip_unreach && std.text.trim(line) == "unreachable" { skip_unreach = false; continue }
+        if line.starts_with("define ") {
+            ovf.clear()
+            let rt = spirv_fn_ret_ty(line)
+            ret_zero = spirv_ret_zero(rt)
+        }
+        if line.contains("@llvm.trap()") && line.contains("call ") && !line.starts_with("declare") {
+            out.push("  call void @__blood_gpu_trap()")
+            out.push("  ${ret_zero}")
+            skip_unreach = true
+            continue
+        }
+        let lhs_end = spirv_find_or(line, " = ", 0u64)
+        let is_ovf = lhs_end > 0u64 && line.contains("@llvm.") && line.contains(".with.overflow.")
+        if is_ovf {
+            let at_sym = spirv_find_or(line, "@llvm.", 0u64)
+            let at_lp = spirv_find_from_or(line, "(", at_sym, line.len())
+            let at_rp = spirv_last_rparen(line)
+            if at_lp < at_rp {
+                let sym = line[at_sym + 6u64..at_lp].clone()
+                let mo = spirv_find_or(sym, ".with.overflow.", 0u64)
+                let opname = sym[0u64..mo].clone()
+                let suffix = sym[mo + 15u64..sym.len()].clone()
+                let ty = spirv_suffix_ty(suffix)
+                let args = line[at_lp + 1u64..at_rp].clone()
+                let comma = spirv_find_or(args, ", ", 0u64)
+                let a_part = std.text.trim(args[0u64..comma]).clone()
+                let b_part = std.text.trim(args[comma + 2u64..args.len()]).clone()
+                let a_sp = spirv_last_space(a_part)
+                let b_sp = spirv_last_space(b_part)
+                let a = if a_sp < a_part.len() { a_part[a_sp + 1u64..a_part.len()].clone() } else { a_part.clone() }
+                let b = if b_sp < b_part.len() { b_part[b_sp + 1u64..b_part.len()].clone() } else { b_part.clone() }
+                let lhs = std.text.trim(line[0u64..lhs_end])
+                let zero = spirv_zero(ty)
+                let is_signed = opname.starts_with("s")
+                let is_add = opname.ends_with("add")
+                let is_sub = opname.ends_with("sub")
+                let v = "${lhs}.v"
+                let o = "${lhs}.o"
+                let inst = if is_add { "add" } else if is_sub { "sub" } else { "mul" }
+                out.push("  ${v} = ${inst} ${ty} ${a}, ${b}")
+                if is_add || is_sub {
+                    if is_add && !is_signed {
+                        out.push("  ${o} = icmp ult ${ty} ${v}, ${a}")
+                    } else if is_sub && !is_signed {
+                        out.push("  ${o} = icmp ugt ${ty} ${b}, ${a}")
+                    } else if is_add {
+                        let x1 = "${lhs}.x1"
+                        let x2 = "${lhs}.x2"
+                        let x3 = "${lhs}.x3"
+                        out.push("  ${x1} = xor ${ty} ${a}, ${v}")
+                        out.push("  ${x2} = xor ${ty} ${b}, ${v}")
+                        out.push("  ${x3} = and ${ty} ${x1}, ${x2}")
+                        out.push("  ${o} = icmp slt ${ty} ${x3}, ${zero}")
+                    } else {
+                        let x1 = "${lhs}.x1"
+                        let x2 = "${lhs}.x2"
+                        let x3 = "${lhs}.x3"
+                        out.push("  ${x1} = xor ${ty} ${a}, ${b}")
+                        out.push("  ${x2} = xor ${ty} ${a}, ${v}")
+                        out.push("  ${x3} = and ${ty} ${x1}, ${x2}")
+                        out.push("  ${o} = icmp slt ${ty} ${x3}, ${zero}")
+                    }
+                } else if !is_signed {
+                    let cty = spirv_cond_ty(ty)
+                    let z = "${lhs}.z"
+                    let bs = "${lhs}.bs"
+                    let q = "${lhs}.q"
+                    let qb = "${lhs}.qb"
+                    let nz = "${lhs}.nz"
+                    out.push("  ${z} = icmp eq ${ty} ${b}, ${zero}")
+                    out.push("  ${bs} = select ${cty} ${z}, ${ty} ${spirv_splat(ty, "1")}, ${ty} ${b}")
+                    out.push("  ${q} = udiv ${ty} ${v}, ${bs}")
+                    out.push("  ${qb} = icmp ne ${ty} ${q}, ${a}")
+                    out.push("  ${nz} = icmp eq ${cty} ${z}, ${spirv_zero(cty)}")
+                    out.push("  ${o} = and ${cty} ${nz}, ${qb}")
+                } else {
+                    let cty = spirv_cond_ty(ty)
+                    let bits = spirv_int_bits(ty)
+                    if bits == 0u64 || bits > 64u64 {
+                        out.push("  ${o} = icmp eq ${ty} ${v}, ${zero}")
+                    } else {
+                        let min_v: u64 = 1u64 << (bits - 1u64)
+                        let min_s = "-${min_v}"
+                        let z = "${lhs}.z"
+                        let m1 = "${lhs}.m1"
+                        let vmin = "${lhs}.vmin"
+                        let both = "${lhs}.both"
+                        let use1 = "${lhs}.use1"
+                        let den = "${lhs}.den"
+                        let q = "${lhs}.q"
+                        let qb = "${lhs}.qb"
+                        let sp = "${lhs}.sp"
+                        let bad = "${lhs}.bad"
+                        let nz = "${lhs}.nz"
+                        out.push("  ${z} = icmp eq ${ty} ${b}, ${zero}")
+                        out.push("  ${m1} = icmp eq ${ty} ${b}, ${ty} ${spirv_splat(ty, "-1")}")
+                        out.push("  ${vmin} = icmp eq ${ty} ${v}, ${ty} ${spirv_splat(ty, min_s)}")
+                        out.push("  ${both} = and ${cty} ${m1}, ${vmin}")
+                        out.push("  ${use1} = or ${cty} ${z}, ${both}")
+                        out.push("  ${den} = select ${cty} ${use1}, ${ty} ${spirv_splat(ty, "1")}, ${ty} ${b}")
+                        out.push("  ${q} = sdiv ${ty} ${v}, ${den}")
+                        out.push("  ${qb} = icmp ne ${ty} ${q}, ${a}")
+                        out.push("  ${sp} = and ${cty} ${m1}, ${vmin}")
+                        out.push("  ${bad} = or ${cty} ${qb}, ${sp}")
+                        out.push("  ${nz} = icmp eq ${cty} ${z}, ${spirv_zero(cty)}")
+                        out.push("  ${o} = and ${cty} ${nz}, ${bad}")
+                    }
+                }
+                ovf.insert(lhs.clone(), ty.clone())
+                continue
+            }
+        }
+        if lhs_end > 0u64 && line.contains(" = extractvalue { ") {
+            let at_brace = spirv_find_or(line, " } ", 0u64)
+            if at_brace > 0u64 {
+                let rest = line[at_brace + 3u64..line.len()].clone()
+                let comma = spirv_find_or(rest, ", ", 0u64)
+                if comma < rest.len() {
+                    let operand = std.text.trim(rest[0u64..comma]).clone()
+                    let idx = std.text.trim(rest[comma + 2u64..rest.len()]).clone()
+                    if ovf.get_cloned(operand) is Option.Some { value: ty } {
+                        let lhs = std.text.trim(line[0u64..lhs_end])
+                        if idx == "0" {
+                            out.push("  ${lhs} = add ${ty} ${operand}.v, ${spirv_zero(ty)}")
+                        } else {
+                            let cty = spirv_cond_ty(ty)
+                            out.push("  ${lhs} = or ${cty} ${operand}.o, ${spirv_zero(cty)}")
+                        }
+                        continue
+                    }
+                }
+            }
+        }
+        let lhs_end_f = spirv_find_or(line, " = ", 0u64)
+        let is_sat = lhs_end_f > 0u64 && (line.contains("@llvm.fptosi.sat.") || line.contains("@llvm.fptoui.sat."))
+        if is_sat {
+            let at_call = spirv_find_or(line, "call ", 0u64)
+            let at_sym = spirv_find_or(line, "@llvm.", 0u64)
+            let at_lp = spirv_find_from_or(line, "(", at_sym, line.len())
+            let at_rp = spirv_last_rparen(line)
+            if at_call > 0u64 && at_sym > at_call && at_lp < at_rp {
+                let rty = std.text.trim(line[at_call + 5u64..at_sym]).clone()
+                let sym = line[at_sym + 6u64..at_lp].clone()
+                let unsigned = sym.starts_with("llvm.fptoui.sat.")
+                let args = line[at_lp + 1u64..at_rp].clone()
+                let sp = spirv_last_space(args)
+                let sty = if sp < args.len() { std.text.trim(args[0u64..sp]).clone() } else { "" }
+                let src = if sp < args.len() { args[sp + 1u64..args.len()].clone() } else { "" }
+                let bits = spirv_int_bits(rty)
+                if (sty == "float" || sty == "double" || sty == "half") && (bits == 32u64 || bits == 64u64) {
+                    let lhs = std.text.trim(line[0u64..lhs_end_f])
+                    let x = "${lhs}.x"
+                    let fty = if sty == "half" { "float" } else { sty }
+                    if sty == "half" { out.push("  ${x} = fpext half ${src} to float") }
+                    let xv = if sty == "half" { x.clone() } else { src.clone() }
+                    let fto = if unsigned { "fptoui" } else { "fptosi" }
+                    out.push("  ${lhs}.c = ${fto} ${fty} ${xv} to ${rty}")
+                    let hi_t = if unsigned {
+                        if bits == 32u64 { "0x41F0000000000000" } else { "0x43F0000000000000" }
+                    } else {
+                        if bits == 32u64 { "0x41E0000000000000" } else { "0x43E0000000000000" }
+                    }
+                    let lo_t = if unsigned { "0.000000e+00" } else if bits == 32u64 { "0xC1E0000000000000" } else { "0xC3E0000000000000" }
+                    let hi_v = if unsigned {
+                        if bits == 32u64 { "4294967295" } else { "18446744073709551615" }
+                    } else {
+                        if bits == 32u64 { "2147483647" } else { "9223372036854775807" }
+                    }
+                    let lo_v = if unsigned { "0" } else if bits == 32u64 { "-2147483648" } else { "-9223372036854775808" }
+                    out.push("  ${lhs}.big = fcmp oge ${fty} ${xv}, ${hi_t}")
+                    out.push("  ${lhs}.small = fcmp olt ${fty} ${xv}, ${lo_t}")
+                    let bty = if fty == "double" { "i64" } else { "i32" }
+                    let bmask = if fty == "double" { "9223372036854775807" } else { "2147483647" }
+                    let emask = if fty == "double" { "9218868437227405312" } else { "2139095040" }
+                    out.push("  ${lhs}.b = bitcast ${fty} ${xv} to ${bty}")
+                    out.push("  ${lhs}.a = and ${bty} ${lhs}.b, ${bmask}")
+                    out.push("  ${lhs}.n = icmp ugt ${bty} ${lhs}.a, ${emask}")
+                    out.push("  ${lhs}.t1 = select i1 ${lhs}.big, ${rty} ${hi_v}, ${rty} ${lhs}.c")
+                    out.push("  ${lhs}.t2 = select i1 ${lhs}.small, ${rty} ${lo_v}, ${rty} ${lhs}.t1")
+                    out.push("  ${lhs} = select i1 ${lhs}.n, ${rty} 0, ${rty} ${lhs}.t2")
+                    continue
+                }
+            }
+        }
+        let is_cmp = lhs_end_f > 0u64 && (line.contains(" = fcmp uno ") || line.contains(" = fcmp ord "))
+        if is_cmp {
+            let at_cmp = spirv_find_or(line, " = fcmp ", 0u64)
+            let at_pred = at_cmp + 8u64
+            let pred = line[at_pred..at_pred + 3u64].clone()
+            let at_after_pred = at_pred + 4u64
+            let first = line.byte(at_after_pred)
+            let type_end = if first == 60u8 {
+                let gt = spirv_find_from_or(line, ">", at_after_pred, 0u64)
+                if gt == 0u64 { 0u64 } else { gt + 1u64 }
+            } else {
+                spirv_find_from_or(line, " ", at_after_pred, line.len())
+            }
+            if type_end > at_after_pred {
+                let fty = line[at_after_pred..type_end].clone()
+                let ops = line[type_end + 1u64..line.len()].clone()
+                let comma = spirv_find_or(ops, ", ", 0u64)
+                if comma < ops.len() {
+                    let a = std.text.trim(ops[0u64..comma]).clone()
+                    let b = std.text.trim(ops[comma + 2u64..ops.len()]).clone()
+                    let is_vec = fty.starts_with("<")
+                    let elem_fty = if is_vec {
+                        let at = spirv_find_or(fty, " x ", 0u64)
+                        if at == 0u64 { "" } else { fty[at + 3u64..fty.len() - 1u64].clone() }
+                    } else { fty.clone() }
+                    let ok = elem_fty == "float" || elem_fty == "double" || elem_fty == "half"
+                    if ok {
+                        let at_x = if is_vec { spirv_find_or(fty, " x ", 0u64) } else { 0u64 }
+                        let bty = if elem_fty == "float" { "i32" } else if elem_fty == "double" { "i64" } else { "i16" }
+                        let bitty = if is_vec { "${fty[0u64..at_x]} x ${bty}>" } else { bty.clone() }
+                        let bmask = if elem_fty == "float" { "2147483647" } else if elem_fty == "double" { "9223372036854775807" } else { "32767" }
+                        let emask = if elem_fty == "float" { "2139095040" } else if elem_fty == "double" { "9218868437227405312" } else { "31744" }
+                        let cty = if is_vec { "${fty[0u64..at_x]} x i1>" } else { "i1" }
+                        let lhs = std.text.trim(line[0u64..lhs_end_f])
+                        out.push("  ${lhs}.a = bitcast ${fty} ${a} to ${bitty}")
+                        out.push("  ${lhs}.am = and ${bitty} ${lhs}.a, ${spirv_splat(bitty, bmask)}")
+                        out.push("  ${lhs}.an = icmp ugt ${bitty} ${lhs}.am, ${spirv_splat(bitty, emask)}")
+                        out.push("  ${lhs}.b = bitcast ${fty} ${b} to ${bitty}")
+                        out.push("  ${lhs}.bm = and ${bitty} ${lhs}.b, ${spirv_splat(bitty, bmask)}")
+                        out.push("  ${lhs}.bn = icmp ugt ${bitty} ${lhs}.bm, ${spirv_splat(bitty, emask)}")
+                        if pred == "uno" {
+                            out.push("  ${lhs} = or ${cty} ${lhs}.an, ${lhs}.bn")
+                        } else {
+                            out.push("  ${lhs}.u = or ${cty} ${lhs}.an, ${lhs}.bn")
+                            out.push("  ${lhs} = xor ${cty} ${lhs}.u, ${spirv_splat(cty, "true")}")
+                        }
+                        continue
+                    }
+                }
+            }
+        }
+        out.push(line.clone())
+    }
+    std.text.join(out, "\n")
+}
+
+/// SPIR-V IR lowering: strip host function attributes, isolate host print symbols, and turn
+/// `std.gpu.launch_bounds(max, min)` calls into the entry's `hlsl.numthreads`.
+pub fn spirv_lower_ir(ir: str) -> str {
+    let lines = ir.split("\n")
+    let launch: Map<str, u64> = Map.new()
+    let clean: Vec<str> = Vec.with_capacity(lines.len())
+    let cur: str = ""
+    for line in lines {
+        if line.starts_with("define ") { cur = amdgcn_ir_symbol(line) ?? "" }
+        if line.contains("@blood$$std.gpu.launch_bounds$$") && line.contains(" = call ") {
+            let threads = amdgcn_ir_first_i32(line)
+            if cur != "" && threads > 0u64 && threads <= 1024u64 { launch.insert(cur.clone(), threads) }
+            let at = try { std.text.find(line, " = call ")? } catch { std.NotFound { .. } => 0u64 }
+            if at > 0u64 { clean.push("${line[0u64..at]} = add i8 0, 0") } else { clean.push(line.clone()) }
+        } else { clean.push(line.clone()) }
+    }
+    let kernel_syms: Set<str> = Set.new()
+    let ki: u64 = 0u64
+    while ki < clean.len() {
+        if clean[ki].contains("\"hlsl.shader\"=\"compute\"") {
+            let kj = ki + 1u64
+            while kj < clean.len() && !clean[kj].starts_with("}") {
+                let body = clean[kj]
+                if body.contains(" = call ") && body.contains("fastcc i8 @") {
+                    let at = try { std.text.find(body, "fastcc i8 @")? } catch { std.NotFound { .. } => 0u64 }
+                    if at > 0u64 {
+                        let rest = body[at + 11u64..body.len()]
+                        let end = try { std.text.find(rest, "(")? } catch { std.NotFound { .. } => 0u64 }
+                        if end > 0u64 { let _ = kernel_syms.insert(rest[0u64..end].clone()) }
+                    }
+                }
+                kj += 1u64
+            }
+        }
+        ki += 1u64
+    }
+    let out: Vec<str> = Vec.with_capacity(clean.len())
+    let i: u64 = 0u64
+    while i < clean.len() {
+        let line = clean[i]
+        if line.contains("\"hlsl.shader\"=\"compute\"") {
+            let bound: Option<u64> = Option<u64>.None
+            let j = i + 1u64
+            while j < clean.len() && !clean[j].starts_with("}") {
+                let body = clean[j]
+                if body.contains(" = call ") && body.contains("fastcc i8 @") {
+                    let at = try { std.text.find(body, "fastcc i8 @")? } catch { std.NotFound { .. } => 0u64 }
+                    if at > 0u64 {
+                        let rest = body[at + 11u64..body.len()]
+                        let end = try { std.text.find(rest, "(")? } catch { std.NotFound { .. } => 0u64 }
+                        if end > 0u64 { bound = launch.get_cloned(rest[0u64..end]) }
+                    }
+                }
+                j += 1u64
+            }
+            match bound {
+                Option.Some(n) => out.push(std.text.replace(line, "\"hlsl.numthreads\"=\"64,1,1\"", "\"hlsl.numthreads\"=\"${n},1,1\"")),
+                Option.None => out.push(line.clone()),
+            }
+        } else if line.starts_with("define ") {
+            let sym = amdgcn_ir_symbol(line) ?? ""
+            let hot = sym.starts_with("blood$$std.gpu.") || sym.starts_with("__blood_gpu_") || kernel_syms.contains(sym)
+            if hot && !line.contains(" alwaysinline ") {
+                let brace = try { std.text.find(line, "{")? } catch { std.NotFound { .. } => line.len() }
+                if brace > 0u64 && brace < line.len() {
+                    let head = line[0u64..brace].clone().trim_end()
+                    out.push("${head} alwaysinline ${line[brace..line.len()].clone()}")
+                } else { out.push(line.clone()) }
+            } else { out.push(line.clone()) }
+        } else { out.push(line.clone()) }
+        i += 1u64
+    }
+    let lowered = std.text.join(out, "\n")
+    lowered = std.text.replace(lowered, "@printf", "@__blood_host_printf")
+    lowered = std.text.replace(lowered, "@dprintf", "@__blood_host_dprintf")
+    lowered = std.text.replace(lowered, "@snprintf", "@__blood_host_snprintf")
+    for tok in ["\"frame-pointer\"=\"non-leaf\" ", "\"less-precise-fpmad\"=\"false\" ", "\"no-infs-fp-math\"=\"false\" ", "\"no-nans-fp-math\"=\"false\" ", "\"unsafe-fp-math\"=\"false\" ", "\"probe-stack\"=\"inline-asm\" ", "\"stack-probe-size\"=\"4096\" ", "\"warn-stack-size\"=\"16777216\" ", "\"target-cpu\"=\"gfx1151\" "] {
+        lowered = std.text.replace(lowered, tok, "")
+    }
+    lowered
+}
 /// `icmp` predicate, named by its LLVM spelling through `icmp_pred_llvm()`.
 @derive(Copy, Eq)
 priv enum IcmpPred { Eq, Ne, Slt, Sle, Sgt, Sge, Ult, Ule, Ugt, Uge }
