@@ -250,6 +250,8 @@ pub struct ConductBuildOptions {
     sanitizer: compiler.Sanitizer = compiler.Sanitizer.None
     /// Optional verified Layer 1 development runtime directory (bundled `std-store` or private cache).
     std_dev_runtime: Option<blood.dev.Layer1Ref> = Option<blood.dev.Layer1Ref>.None
+    /// Explicit `--cpu` override; `None` reads `BLOOD_CPU`.
+    cpu: Option<str> = Option<str>.None
 }
 
 priv fn cdylib_norm_rel(path: str) -> str {
@@ -627,14 +629,15 @@ pub fn emit_with_sources_for_build_archived(
 pub fn emit_receipt_profiled_labeled(
     move prog: blood.query.ClosedBundle, cc_path: str, objs_dir: str, receipts: ObjectReceipts,
     emitter: compiler.UnitEmitterId, sources: Map<blood.link.UnitId, compiler.UnitSource>, remarks: bool,
-    locate: compiler.LocateMode, nominal_labels: Map<blood.link.LayoutId, str>
+    locate: compiler.LocateMode, nominal_labels: Map<blood.link.LayoutId, str>, cpu: Option<str> = Option<str>.None
 ) -> ProfiledEmit needs { std.os.Libc } fails { EmitFault } {
     let purpose = blood.drive_core.EmitPurpose.Release
     let profiling = locate is compiler.LocateMode.Profile
     let eff_emitter = if profiling { compiler.unit_emitter_id_profile(emitter) } else { emitter }
+    let knobs = blood.drive_core.BuildKnobs { cpu: cpu.clone() }
     let cc_info = if remarks || profiling {
-        emit_cc_digest_clang(cc_path, prog.target, purpose)?
-    } else { emit_cc_digest(cc_path, prog.target, purpose)? }
+        emit_cc_digest_clang_with_knobs(cc_path, prog.target, purpose, blood.drive_core.LinkKind.Executable, knobs)?
+    } else { emit_cc_digest_with_knobs(cc_path, prog.target, purpose, blood.drive_core.LinkKind.Executable, knobs)? }
     let base_cc = cc_identity_for_compile(cc_info)
     let cc = if remarks || profiling { emit_cc_profile_identity(base_cc) } else { base_cc }
     let (plan, inp, _, fn_rows) = emit_build_direct_input_labeled(move prog, purpose, cc_path, cc.clone(), objs_dir, eff_emitter, emit_width(), Option<str>.None, nominal_labels)?

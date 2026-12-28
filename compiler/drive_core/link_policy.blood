@@ -389,17 +389,18 @@ priv fn opt_level_from_clang_flag(flag: str) -> Option<OptLevel> {
 pub fn opt_level_is_optimized(level: OptLevel) -> bool { !(level is OptLevel.O0) }
 
 /// Explicit CLI overrides for `blood build`. Each `None` field preserves the existing environment
-/// variable (`BLOOD_LTO`/`BLOOD_NO_LTO`, `BLOOD_PGO_*`) or purpose default.
+/// variable (`BLOOD_LTO`/`BLOOD_NO_LTO`, `BLOOD_PGO_*`, `BLOOD_CPU`) or purpose default.
 @derive(Eq, bind.Pack)
 pub struct BuildKnobs {
     lto: Option<LtoMode> = Option.None
     pgo: Option<PgoMode> = Option.None
     opt: Option<OptLevel> = Option.None
+    cpu: Option<str> = Option.None
 }
 
-/// Whether `knobs` sets any explicit `--lto`, `--pgo`, or `--opt` override.
+/// Whether `knobs` sets any explicit `--lto`, `--pgo`, `--opt`, or `--cpu` override.
 pub fn build_knobs_any(knobs: BuildKnobs) -> bool {
-    knobs.lto is Option.Some || knobs.pgo is Option.Some || knobs.opt is Option.Some
+    knobs.lto is Option.Some || knobs.pgo is Option.Some || knobs.opt is Option.Some || knobs.cpu is Option.Some
 }
 
 /// Whether `target` (trimmed, without defaulting blank to the host) names a WebAssembly triple or

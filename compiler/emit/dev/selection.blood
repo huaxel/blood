@@ -233,7 +233,7 @@ priv fn selection_hot_cc_matches(
 ) -> bool needs { std.os.Libc } {
     let x64_check: DevX64ToolCheck = if idx.image is .X64 { .LiveProbe } else { .NonX64 }
     let .Some(live_cc) = dev_hot_verify_cc(
-        contract.clang, contract.target, seal.tool, seal.generation, seal.x64_tools, x64_check,
+        contract.clang, contract.target, seal.tool, seal.generation, seal.x64_tools, x64_check, contract.cpu,
     ) else { return false }
     live_cc == idx.cc
 }
@@ -751,9 +751,9 @@ priv fn selection_publish_dynamic_layer1(
 /// [[dev_cc_same_codegen]] matches `dev_provider_cc` on default Linux x86-64 builds when
 /// [[selection_try_dynamic_layer1]] declines. `BLOOD_CPU=native` keeps empty flags and skips
 /// reuse rather than spawning a probe on the fast dynamic path.
-priv fn selection_dynamic_cc(clang: str, target: str) -> CcIdentity needs { std.os.Libc } {
+priv fn selection_dynamic_cc(clang: str, target: str, cpu: Option<str> = Option<str>.None) -> CcIdentity needs { std.os.Libc } {
     let dcc = x64_dynamic_cc(target)
-    let raw_cpu = cc_cpu_override()
+    let raw_cpu = cc_cpu_override_with(cpu)
     if !cc_is_native_cpu_override(raw_cpu) {
         let norm = cc_target_normalized(target)
         let resolved = cc_resolve_cpu_override_for_host(clang, norm, raw_cpu, blood.drive_core.physical_host_target())
@@ -819,7 +819,7 @@ priv fn selection_try_dynamic_layer1(
             (fresh, Option<blood.Hash>.None)
         }
     }
-    let dcc = selection_dynamic_cc(c.clang, c.target)
+    let dcc = selection_dynamic_cc(c.clang, c.target, c.cpu)
     let dyn_checked = if !had_prepared || (existing_l1 is .Some(have) && have == selection_layer1_units_digest(l1_idx)) {
         prep.checked.clone()
     } else {
@@ -871,7 +871,7 @@ priv fn selection_try_dynamic_layer1(
 
 priv fn selection_resolve_provider_layer1(c: DevContract, host_cache: Option<str>, host_cache_access: HostCacheAccess) -> Option<(ResolvedLayer1, Layer1Index)> needs { std.os.Libc, std.sys.Fs } {
     let l1_cache = dev_layer1_cache_dir(c.cache, host_cache, host_cache_access)
-    match dev_resolve_layer1_x64(c.std_dev_runtime, .None, .None, l1_cache, c.clang, c.target, c.emitter, c.jobs, host_cache_access) {
+    match dev_resolve_layer1_x64(c.std_dev_runtime, .None, .None, l1_cache, c.clang, c.target, c.emitter, c.jobs, host_cache_access, c.cpu) {
         .Some(l1) => {
             let idx = layer1_index(l1.manifest)
             .Some((l1, idx))
@@ -1150,7 +1150,7 @@ priv fn selection_cold(
     }
     DevProviderProbe.before_provider()
     let raw_pre_tool = dev_capture_provider_tool(c.backend is .X64, c.clang, c.target)
-    let cc = dev_provider_cc(c.clang, c.target)?
+    let cc = dev_provider_cc(c.clang, c.target, c.cpu)?
     if cc.trust is .Unverified {
         fail DevColdDecline { kind: .Transient, reason: "unverified compiler default config" }
     }
@@ -1225,7 +1225,7 @@ priv fn selection_cached_decline(
     if stream.standalone && decline.cc_digest is .Some && dev_strict(strict) { return .None }
     if decline.key.units != selection_decline_units_digest(rows, sources) { return .None }
     let is_x64 = contract.backend is .X64
-    if !dev_hot_decline_current(stream, decline, is_x64, contract.clang, contract.target) {
+    if !dev_hot_decline_current(stream, decline, is_x64, contract.clang, contract.target, contract.cpu) {
         return .None
     }
     .Some(decline.reason)
@@ -1300,7 +1300,7 @@ priv fn dev_image_contract(cs: blood.query.QuerySession, move target: DevTarget,
         selection: target, backend, purpose, emitter: identity.emitter.clone(), target: opts.target.clone(),
         clang: opts.cc_path.clone(), cache: opts.objs_dir.clone(), jobs: opts.jobs,
         fence: blood.digest("b2.query.image.v1", blood_core.packed(cs.result.evaluated)), provider,
-        std_dev_runtime: opts.std_dev_runtime.clone(),
+        std_dev_runtime: opts.std_dev_runtime.clone(), cpu: opts.cpu.clone(),
     }
 }
 

@@ -692,6 +692,7 @@ priv fn dev_hot_verify_cc(
     want_gen: ToolGeneration,
     want_x64: Option<DevX64Toolchain>,
     x64_check: DevX64ToolCheck,
+    cpu: Option<str> = Option<str>.None,
 ) -> Option<CcIdentity> needs { std.os.Libc } {
     let .Some(tool) = dev_tool_file(clang) else { return .None }
     if tool != want_tool || dev_generation(want_tool) != .Some(want_gen) { return .None }
@@ -710,7 +711,7 @@ priv fn dev_hot_verify_cc(
             if want.libllvm is .Some((sp, sg)) && dev_generation(sp) != .Some(sg) { return .None }
         }
     }
-    let live_cc = (try dev_provider_cc(clang, target)).ok() ?? return .None
+    let live_cc = (try dev_provider_cc(clang, target, cpu)).ok() ?? return .None
     if live_cc.trust is .Unverified { return .None }
     let .Some(after) = dev_tool_file(clang) else { return .None }
     if after != want_tool || dev_generation(want_tool) != .Some(want_gen) { return .None }
@@ -723,6 +724,7 @@ priv fn dev_hot_decline_current(
     is_x64: bool,
     clang: str,
     target: str,
+    cpu: Option<str> = Option<str>.None,
 ) -> bool needs { std.os.Libc } {
     let .Some(want_digest) = decline.cc_digest else {
         if decline.x64_tools is .Some { return false }
@@ -738,7 +740,7 @@ priv fn dev_hot_decline_current(
         .SealedGenerations
     }
     let .Some(live_cc) = dev_hot_verify_cc(
-        clang, target, decline.tool, decline.generation, decline.x64_tools, x64_check,
+        clang, target, decline.tool, decline.generation, decline.x64_tools, x64_check, cpu,
     ) else { return false }
     cc_identity_digest(live_cc) == want_digest
 }

@@ -27,10 +27,10 @@ fn qv2_native(cmd: Command, target: str) -> bool needs { std.os.Libc } {
     // Test invocation, its selection, its receipt and its native child. A state ABI or a C header
     // asks for a link the direct image backends do not publish, so those builds take the
     // receipt-and-link path.
-    let .Build { dev: true, strip_blame: false, emit_ir: false, kind: .Executable, state_type, emit_header, sanitizer: compiler.Sanitizer.None, opt, gpu_emit: .None, .. } = cmd else { return false }
+    let .Build { dev: true, strip_blame: false, emit_ir: false, kind: .Executable, state_type, emit_header, sanitizer: compiler.Sanitizer.None, opt, gpu_emit: .None, symbols, cpu, .. } = cmd else { return false }
     if state_type is .Some(_) || emit_header is .Some(_) { return false }
     if opt is .Some(lvl) && blood.drive_core.opt_level_is_optimized(lvl) { return false }
-    let opts = blood.emit.ConductBuildOptions { symbols: cmd is .Build { symbols: true, .. } }
+    let opts = blood.emit.ConductBuildOptions { symbols, cpu: cpu.clone() }
     blood.emit.dev_x64_candidate(.Dev, target, opts) || blood.emit.dev_arm64_candidate(.Dev, target, opts)
 }
 
@@ -39,7 +39,7 @@ fn qv2_native(cmd: Command, target: str) -> bool needs { std.os.Libc } {
 /// a Test image never writes an x64 executable, and its product is the Test verdict itself.
 priv fn qv2_host_image(mut cs: blood.query.QuerySession, mut disk: blood.drive_core.Disk, identity: blood.emit.BinaryIdentity, product: blood_core.Product, link: blood.query.LinkInputs, purpose: blood.drive_core.EmitPurpose, native_spec: blood.emit.NativeLinkSpec, sources: Map<blood.link.UnitId, compiler.UnitSource>, cache: str, output: str, backend: Option<blood.emit.DevBackend>, label: str, capture: NativeProofCapture) -> (Option<blood.emit.DevImage>, ObservedNativeProof) needs { std.os.Libc, std.sys.Fs } fails { HostRefusal } {
     provide { blood.emit.NoDevProviderProbe } {
-        let (built, observed) = qv2_host_image_with(mut cs, mut disk, identity, product, link, purpose, native_spec, sources, cache, Option<str>.None, blood.emit.HostCacheAccess.ReadWrite, Option<blood.dev.Layer1Ref>.None, output, backend, label, capture)?
+        let (built, observed) = qv2_host_image_with(mut cs, mut disk, identity, product, link, purpose, native_spec, sources, cache, Option<str>.None, blood.emit.HostCacheAccess.ReadWrite, Option<blood.dev.Layer1Ref>.None, output, backend, label, capture, false, Option<str>.None)?
         let img: Option<blood.emit.DevImage> = match move built {
             .Some(pub_img) => .Some(pub_img.image)
             .None => .None
@@ -75,9 +75,9 @@ priv fn dev_native_proof_finish(
     observed_native_of(.DevProvider, g.finish(mut disk))
 }
 
-priv fn qv2_host_image_with(mut cs: blood.query.QuerySession, mut disk: blood.drive_core.Disk, identity: blood.emit.BinaryIdentity, product: blood_core.Product, link: blood.query.LinkInputs, purpose: blood.drive_core.EmitPurpose, native_spec: blood.emit.NativeLinkSpec, sources: Map<blood.link.UnitId, compiler.UnitSource>, cache: str, host_cache: Option<str>, host_cache_access: blood.emit.HostCacheAccess, std_dev_runtime: Option<blood.dev.Layer1Ref>, output: str, backend: Option<blood.emit.DevBackend>, label: str, capture: NativeProofCapture = .Off, strict: bool = false) -> (Option<blood.emit.DevPublished>, ObservedNativeProof) needs { std.os.Libc, std.sys.Fs, blood.emit.DevProviderProbe } fails { HostRefusal } {
+priv fn qv2_host_image_with(mut cs: blood.query.QuerySession, mut disk: blood.drive_core.Disk, identity: blood.emit.BinaryIdentity, product: blood_core.Product, link: blood.query.LinkInputs, purpose: blood.drive_core.EmitPurpose, native_spec: blood.emit.NativeLinkSpec, sources: Map<blood.link.UnitId, compiler.UnitSource>, cache: str, host_cache: Option<str>, host_cache_access: blood.emit.HostCacheAccess, std_dev_runtime: Option<blood.dev.Layer1Ref>, output: str, backend: Option<blood.emit.DevBackend>, label: str, capture: NativeProofCapture = .Off, strict: bool = false, cpu: Option<str> = Option<str>.None) -> (Option<blood.emit.DevPublished>, ObservedNativeProof) needs { std.os.Libc, std.sys.Fs, blood.emit.DevProviderProbe } fails { HostRefusal } {
     let opts = blood.emit.ConductBuildOptions {
-        target: link.request.target.clone(), cc_path: blood.drive_core.cc_program(), objs_dir: cache.clone(), host_cache: host_cache.clone(), host_cache_access, jobs: blood.emit.conduct_width(), link: native_spec.clone(), dev_backend: backend, std_dev_runtime: std_dev_runtime.clone(), strict
+        target: link.request.target.clone(), cc_path: blood.drive_core.cc_program(), objs_dir: cache.clone(), host_cache: host_cache.clone(), host_cache_access, jobs: blood.emit.conduct_width(), link: native_spec.clone(), dev_backend: backend, std_dev_runtime: std_dev_runtime.clone(), strict, cpu: cpu.clone()
     }
     try {
         let package = blood.emit.dev_package(mut disk, opts, purpose)?
@@ -137,8 +137,8 @@ priv fn qv2_host_batch_image_cohort(mut cs: blood.query.QuerySession, mut disk: 
 
 /// A `--dev` executable build's image. A selected test goes through [[qv2_host_image]]
 /// directly with its own Test product and private executable destination.
-fn qv2_image(mut cs: blood.query.QuerySession, mut disk: blood.drive_core.Disk, root: V2Root, identity: blood.emit.BinaryIdentity, link: blood.query.LinkInputs, dir: str, host_cache: Option<str>, host_cache_access: blood.emit.HostCacheAccess, std_dev_runtime: Option<blood.dev.Layer1Ref>, path: str, sources: Map<blood.link.UnitId, compiler.UnitSource>, strict: bool = false) -> Option<blood.emit.DevPublished> needs { std.os.Libc, std.sys.Fs, blood.emit.DevProviderProbe } fails { HostRefusal } {
-    let (built, _) = qv2_host_image_with(mut cs, mut disk, identity, root.product, link, .Dev, root.native, sources, dir, host_cache, host_cache_access, std_dev_runtime, path, Option<blood.emit.DevBackend>.None, root.name, .Off, strict)?
+fn qv2_image(mut cs: blood.query.QuerySession, mut disk: blood.drive_core.Disk, root: V2Root, identity: blood.emit.BinaryIdentity, link: blood.query.LinkInputs, dir: str, host_cache: Option<str>, host_cache_access: blood.emit.HostCacheAccess, std_dev_runtime: Option<blood.dev.Layer1Ref>, path: str, sources: Map<blood.link.UnitId, compiler.UnitSource>, strict: bool = false, cpu: Option<str> = Option<str>.None) -> Option<blood.emit.DevPublished> needs { std.os.Libc, std.sys.Fs, blood.emit.DevProviderProbe } fails { HostRefusal } {
+    let (built, _) = qv2_host_image_with(mut cs, mut disk, identity, root.product, link, .Dev, root.native, sources, dir, host_cache, host_cache_access, std_dev_runtime, path, Option<blood.emit.DevBackend>.None, root.name, .Off, strict, cpu)?
     built
 }
 
@@ -203,6 +203,7 @@ fn qv2_image_with_pre_proof(
     want_receipt: bool,
     sources: Map<blood.link.UnitId, compiler.UnitSource>,
     strict: bool = false,
+    cpu: Option<str> = Option<str>.None,
 ) -> (Option<blood.emit.DevPublished>, Option<DevNativePreProof>) needs { std.os.Libc, std.sys.Fs } fails { HostRefusal } {
     let is_x64 = compiler.target_from_triple(triple) is .Some(.X86_64Linux)
     let (skip_sa, skip_l1) = blood.emit.dev_x64_no_cc_modes(true, is_x64, .Dev, out, std_dev_runtime is .Some(_))
@@ -211,7 +212,7 @@ fn qv2_image_with_pre_proof(
         defer std.sync.Shared.release_mutex<DevProbeSlot>(move probe_slot)
         let layer_slot = probe_slot.share()
         let published = provide { LazyDevProviderProbe(root.native.clone(), triple.clone(), dir.clone(), frozen, host_cache.clone(), move layer_slot) } {
-            qv2_image(mut cs, mut disk, root, identity, link, dir, host_cache, host_cache_access, std_dev_runtime, out, sources, strict)?
+            qv2_image(mut cs, mut disk, root, identity, link, dir, host_cache, host_cache_access, std_dev_runtime, out, sources, strict, cpu)?
         }
         let raw_proof = std.sync.Shared.with_mutex<DevProbeSlot, Option<DevNativePreProof>>(probe_slot, |mut s: DevProbeSlot| -> Option<DevNativePreProof> {
             std.mem.take(mut s.proof)
@@ -225,7 +226,7 @@ fn qv2_image_with_pre_proof(
         .None
     }
     let published = provide { blood.emit.NoDevProviderProbe } {
-        qv2_image(mut cs, mut disk, root, identity, link, dir, host_cache, host_cache_access, std_dev_runtime, out, sources, strict)?
+        qv2_image(mut cs, mut disk, root, identity, link, dir, host_cache, host_cache_access, std_dev_runtime, out, sources, strict, cpu)?
     }
     let pre_proof = build_product_match_dev_pre_proof(published, move raw_proof)
     (published, pre_proof)

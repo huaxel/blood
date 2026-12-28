@@ -93,9 +93,9 @@ pub const VERB_SPECS: [VerbSpec; 18] = [
     VerbSpec { kind: CommandVerb.Test, verb: "test", args_help: "[TARGET...] [-k TEXT]... [--exact] [--tag TAG]... [--skip-tag TAG]... [-x | --fail-fast] [--all-reaching] [--list] [--last] [--failed] [--dev | --release] [--guard[=underflow]] [--asan | --tsan | --ubsan] [--seed N | --seeds N|START:COUNT | --fuzz N|Ns | --replay TOKEN] [--trials N] [--shrink-probes N] [--engine vm|native] [--trace TEST|TOKEN] [--timeout SEC|TEST=SEC]... [--show-output] [--update] [--slowest N] [--gpu-arch ARCH[,ARCH...]] [--offline]", flags: "--all-reaching --timeout=+ -k=+ --exact --tag=+ --skip-tag=+ -x --fail-fast --show-output --update --list --last --failed --dev --release --guard? --asan --tsan --ubsan --trace --seed= --seeds= --fuzz= --engine= --replay= --slowest= --trials= --shrink-probes= --offline --gpu-arch=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.TestRun, identity: true, accepts_store_branch: false },
     VerbSpec { kind: CommandVerb.Bench, verb: "bench", args_help: "[-k SUBSTR] [--samples N] [--warmup-ms MS] [--min-ms MS] [--hw] [--gpu-arch ARCH[,ARCH...]] [--compare REF] [--save PATH|NAME] [--sums TSV] [--twin NAME] [FILE|DIR|NAME...]", flags: "-k= --samples= --warmup-ms= --min-ms= --hw --save= --compare= --sums= --twin= --gpu-arch=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.TestRun, identity: true },
     VerbSpec { kind: CommandVerb.Show, verb: "show", args_help: "[--sig [--docs] | --docs | --callers [--kind calls|types|traits|impls|all] [--all] | --expanded] SYM...", flags: "--sig --docs --callers --expanded --all --kind=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.StoreCommit, identity: false },
-    VerbSpec { kind: .Build, verb: "build", args_help: "[ENTRY] [-o OUT] [--dev | --release] [--emit exe|dylib|cdylib|staticlib|ir|ptx|cubin | --export-rt] [--gpu-arch ARCH[,ARCH...]] [--opt 0|1|2|3|s|z] [--lto off|thin|full] [--pgo off|generate[=DIR]|use=PATH] [--asan | --tsan | --ubsan] [--symbols] [--emit-header PATH] [--rt-prefix NAME] [--state-type TYPE] [--target TRIPLE] [--wasm-stack-size BYTES] [--offline]", flags: "--dev --release --emit= --gpu-arch= --export-rt --opt= --lto= --pgo= --asan --tsan --ubsan --symbols --emit-header= --rt-prefix= --state-type= -o= --target= --wasm-stack-size= --offline", hidden_flags: "--strip-blame --no-fallback --dylib --cdylib --staticlib --emit-ir --std-store=", store_policy: .SyncWorkspace, stage: .Emit, identity: true },
-    VerbSpec { kind: CommandVerb.Run, verb: "run", args_help: "[--dev | --release] [--symbols] [--target TRIPLE] [--gpu-arch ARCH[,ARCH...]] [--offline] [ENTRY | FILE.blood] [-- ARGS...]", flags: "--dev --release --symbols --target= --gpu-arch= --offline", store_policy: StorePolicy.NoStore, stage: blood.drive_core.ProfileStage.Emit, identity: true, supports_json: false },
-    VerbSpec { kind: CommandVerb.Profile, verb: "profile", args_help: "[ENTRY|TARGET...] [--bin PATH] [--profdata PATH] [--cdylib] [--static] [--release] [--sample] [--lines] [--callers SUBSTR] [--sampler MODE] [--folded PATH] [--pprof PATH] [--gpu-trace PATH] [--samply] [--prove] [--alloc] [--heap-live] [--against CMD] [--threads LIST] [--fn SUBSTR] [--asm] [--diff-asm PATH[:SYM]] [--mca] [--limit N] [--runs N] [--warmup N] [--allow-exit CODES] [--no-checksum] [--bytes N] [--sums TSV] [--save TAG|PATH] [--compare TAG|PATH] [--target TRIPLE] [--gpu-arch ARCH[,ARCH...]] [-- ARGS...]", flags: "--bin= --cdylib --static --release --sample --lines --callers= --sampler= --folded= --pprof= --gpu-trace= --samply --prove --against= --asm --diff-asm= --mca --alloc --heap-live --threads= --fn= --limit= --runs= --warmup= --allow-exit= --no-checksum --bytes= --sums= --save= --compare= --target= --gpu-arch= --profdata=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.Emit, identity: true },
+    VerbSpec { kind: .Build, verb: "build", args_help: "[ENTRY] [-o OUT] [--dev | --release] [--emit exe|dylib|cdylib|staticlib|ir|ptx|cubin | --export-rt] [--gpu-arch ARCH[,ARCH...]] [--opt 0|1|2|3|s|z] [--lto off|thin|full] [--pgo off|generate[=DIR]|use=PATH] [--cpu NAME] [--asan | --tsan | --ubsan] [--symbols] [--emit-header PATH] [--rt-prefix NAME] [--state-type TYPE] [--target TRIPLE] [--wasm-stack-size BYTES] [--offline]", flags: "--dev --release --emit= --gpu-arch= --export-rt --opt= --lto= --pgo= --cpu= --asan --tsan --ubsan --symbols --emit-header= --rt-prefix= --state-type= -o= --target= --wasm-stack-size= --offline", hidden_flags: "--strip-blame --no-fallback --dylib --cdylib --staticlib --emit-ir --std-store=", store_policy: .SyncWorkspace, stage: .Emit, identity: true },
+    VerbSpec { kind: CommandVerb.Run, verb: "run", args_help: "[--dev | --release] [--symbols] [--target TRIPLE] [--gpu-arch ARCH[,ARCH...]] [--cpu NAME] [--offline] [ENTRY | FILE.blood] [-- ARGS...]", flags: "--dev --release --symbols --target= --gpu-arch= --cpu= --offline", store_policy: StorePolicy.NoStore, stage: blood.drive_core.ProfileStage.Emit, identity: true, supports_json: false },
+    VerbSpec { kind: CommandVerb.Profile, verb: "profile", args_help: "[ENTRY|TARGET...] [--bin PATH] [--profdata PATH] [--cdylib] [--static] [--release] [--sample] [--lines] [--callers SUBSTR] [--sampler MODE] [--folded PATH] [--pprof PATH] [--gpu-trace PATH] [--samply] [--prove] [--alloc] [--heap-live] [--against CMD] [--threads LIST] [--fn SUBSTR] [--asm] [--diff-asm PATH[:SYM]] [--mca] [--limit N] [--runs N] [--warmup N] [--allow-exit CODES] [--no-checksum] [--bytes N] [--sums TSV] [--save TAG|PATH] [--compare TAG|PATH] [--target TRIPLE] [--gpu-arch ARCH[,ARCH...]] [--cpu NAME] [-- ARGS...]", flags: "--bin= --cdylib --static --release --sample --lines --callers= --sampler= --folded= --pprof= --gpu-trace= --samply --prove --against= --asm --diff-asm= --mca --alloc --heap-live --threads= --fn= --limit= --runs= --warmup= --allow-exit= --no-checksum --bytes= --sums= --save= --compare= --target= --gpu-arch= --cpu= --profdata=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.Emit, identity: true },
     VerbSpec { kind: CommandVerb.Map, verb: "map", args_help: "[PATH|GLOB...] [--in DIR]... [--file PATH]... [--sig] [--docs] [--deps] [--hotspots] [--outline] [--kind fn|type|trait|impl|test] [--names] [--all] [--limit N]", flags: "--sig --docs --deps --hotspots --outline --kind= --names --all --in=+ --file=+ --limit=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.StoreCommit, identity: false },
     VerbSpec { kind: CommandVerb.Guide, verb: "guide", args_help: "[topic|list]", flags: "", store_policy: StorePolicy.NoStore, stage: blood.drive_core.ProfileStage.StoreCommit, identity: false, accepts_db: false, accepts_store_branch: false, accepts_frozen: false },
     VerbSpec {
@@ -160,8 +160,8 @@ pub enum Command {
     Bench { req: BenchRequest }
     /// `mode` selects full source, one-line signature headers (`--sig`), or `@derive` expansions (`--expanded`).
     Show { names: Vec<str>, mode: ShowMode = ShowMode.Full, all: bool = false, kind: CallersKind = CallersKind.All }
-    Build { entry: str, out: str, target: str = "", dev: bool = false, symbols: bool = false, strip_blame: bool = false, no_fallback: bool = false, kind: blood.drive_core.LinkKind = blood.drive_core.LinkKind.Executable, state_type: Option<str> = Option.None, emit_header: Option<str> = Option.None, emit_ir: bool = false, rt_prefix: str = "", sanitizer: compiler.Sanitizer = compiler.Sanitizer.None, lto: Option<blood.drive_core.LtoMode> = Option.None, pgo: Option<blood.drive_core.PgoMode> = Option.None, opt: Option<blood.drive_core.OptLevel> = Option.None, gpu_emit: GpuEmit = GpuEmit.None, gpu_arch: str = "", wasm_stack_size: Option<u32> = Option.None }
-    Run { target_entry: str = "", dev: bool = true, symbols: bool = false, target: str = "", args: Vec<str> = [], gpu_arch: str = "" }
+    Build { entry: str, out: str, target: str = "", dev: bool = false, symbols: bool = false, strip_blame: bool = false, no_fallback: bool = false, kind: blood.drive_core.LinkKind = blood.drive_core.LinkKind.Executable, state_type: Option<str> = Option.None, emit_header: Option<str> = Option.None, emit_ir: bool = false, rt_prefix: str = "", sanitizer: compiler.Sanitizer = compiler.Sanitizer.None, lto: Option<blood.drive_core.LtoMode> = Option.None, pgo: Option<blood.drive_core.PgoMode> = Option.None, opt: Option<blood.drive_core.OptLevel> = Option.None, gpu_emit: GpuEmit = GpuEmit.None, gpu_arch: str = "", wasm_stack_size: Option<u32> = Option.None, cpu: Option<str> = Option.None }
+    Run { target_entry: str = "", dev: bool = true, symbols: bool = false, target: str = "", args: Vec<str> = [], gpu_arch: str = "", cpu: Option<str> = Option.None }
     Profile { req: ProfileRequest }
     Pkg { req: PkgRequest, offline: bool = false }
     /// `blood cache prune`: trim the shared host cache and the active `--db` project store's
@@ -594,6 +594,7 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
                         Option.None => ""
                     }
                     let target = parse_target_triple(verb, split)?
+                    let cpu = parse_cpu_override(verb, split)?
                     // `build [ENTRY] [-o OUT]` is a release build; `--release` names that default
                     // explicitly, and a request that says both modes at once is refused.
                     let dev_mode = split.switches.contains("--dev")
@@ -770,7 +771,7 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
                         let supported_wasm = parsed_target is .Some(t) && t.is_wasm()
                         if supported_wasm || blood.drive_core.target_spelling_is_wasm(trimmed_target) {
                             let purpose = if dev_mode { blood.drive_core.EmitPurpose.Dev } else { blood.drive_core.EmitPurpose.Release }
-                            let knobs = blood.drive_core.BuildKnobs { lto, pgo: pgo.clone(), opt }
+                            let knobs = blood.drive_core.BuildKnobs { lto, pgo: pgo.clone(), opt, cpu: cpu.clone() }
                             if blood.drive_core.wasm_build_knob_error(purpose, supported_wasm, knobs) is Option.Some { value: (flag, reason) } {
                                 fail CliError.BadOperand { verb: verb.clone(), arg: flag, want: reason, refusal: true }
                             }
@@ -804,7 +805,7 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
                         .None => .None
                     }
                     let link_kind = if !(gpu_emit is .None) { blood.drive_core.LinkKind.CDylib } else if has_staticlib { blood.drive_core.LinkKind.StaticLib } else if has_cdylib { blood.drive_core.LinkKind.CDylib } else if has_dylib { blood.drive_core.LinkKind.Dylib } else if has_export_rt { blood.drive_core.LinkKind.HostExport } else { blood.drive_core.LinkKind.Executable }
-                    Command.Build { entry, out, target, dev: dev_mode, symbols, strip_blame, no_fallback, kind: link_kind, state_type: split.values.lookup("--state-type"), emit_header, emit_ir, rt_prefix: blood.drive_core.rt_prefix_effective(rt_prefix), sanitizer, lto, pgo, opt, gpu_emit, gpu_arch, wasm_stack_size }
+                    Command.Build { entry, out, target, dev: dev_mode, symbols, strip_blame, no_fallback, kind: link_kind, state_type: split.values.lookup("--state-type"), emit_header, emit_ir, rt_prefix: blood.drive_core.rt_prefix_effective(rt_prefix), sanitizer, lto, pgo, opt, gpu_emit, gpu_arch, wasm_stack_size, cpu }
                 }
             }
         }
@@ -830,7 +831,8 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
                 .Some(raw) => parse_gpu_arch_csv(verb, raw)?,
                 .None => "",
             }
-            Command.Run { target_entry, dev: !has_release, symbols: split.switches.contains("--symbols"), target, args: child_args, gpu_arch }
+            let cpu = parse_cpu_override(verb, split)?
+            Command.Run { target_entry, dev: !has_release, symbols: split.switches.contains("--symbols"), target, args: child_args, gpu_arch, cpu }
         }
         CommandVerb.Profile => {
             let bin_opt: Option<str> = match split.values.lookup("--bin") {
@@ -1033,6 +1035,7 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
                 limit: limit_opt ?? 15u64,
                 limit_explicit: explicit.limit,
                 target: parse_target_triple(verb, split)?,
+                cpu: parse_cpu_override(verb, split)?,
                 release_only: split.switches.contains("--release"),
                 runs: runs_opt ?? PROFILE_DUEL_DEFAULT_RUNS,
                 warmup: warmup_opt ?? PROFILE_DEFAULT_WARMUP,
@@ -1059,6 +1062,9 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
             }
             if req.bin is Option.Some && split.values.lookup("--target") is Option.Some {
                 fail CliError.BadOperand { verb: verb.clone(), arg: "--target", want: "--bin runs an already-built binary on the host and cannot be combined with --target", refusal: true }
+            }
+            if req.bin is Option.Some && split.values.lookup("--cpu") is Option.Some {
+                fail CliError.BadOperand { verb: verb.clone(), arg: "--cpu", want: "--bin runs an already-built binary on the host and cannot be combined with --cpu", refusal: true }
             }
             if profile_validate_bin_req(req.clone()) is Option.Some((flag, why)) {
                 fail CliError.BadOperand { verb: verb.clone(), arg: flag, want: why, refusal: true }
@@ -2327,6 +2333,15 @@ priv fn parse_target_triple(verb: str, split: SplitFlags) -> str fails { CliErro
         fail CliError.BadOperand { verb: verb.clone(), arg: raw, want: "a non-empty triple for --target (or omit it to build for the host)" }
     }
     raw
+}
+
+/// The `--cpu` of a `build`, `run`, or `profile`, or `None` to read `BLOOD_CPU`.
+priv fn parse_cpu_override(verb: str, split: SplitFlags) -> Option<str> fails { CliError } {
+    let .Some(raw) = split.values.lookup("--cpu") else { return Option<str>.None }
+    if raw.trim() == "" {
+        fail CliError.BadOperand { verb: verb.clone(), arg: raw, want: "a non-empty CPU name for --cpu (or omit it to read BLOOD_CPU)" }
+    }
+    Option<str>.Some { value: raw }
 }
 
 priv fn parse_build_opt(verb: str, raw: str) -> blood.drive_core.OptLevel fails { CliError } {

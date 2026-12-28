@@ -52,7 +52,7 @@ priv fn dev_gaps(plan: DevUnits) -> str {
 /// native inputs return early with no disk reads.
 pub fn dev_package(mut disk: blood.drive_core.Disk, opts: ConductBuildOptions, purpose: blood.drive_core.EmitPurpose) -> DevPackage needs { std.os.Libc } fails { EmitFault } {
     if !dev_has_native(opts) || dev_backend_for(opts) is .X64 { return DevPackage {} }
-    dev_native_inputs(mut disk, opts, purpose, dev_provider_cc(opts.cc_path, opts.target)?)?
+    dev_native_inputs(mut disk, opts, purpose, dev_provider_cc(opts.cc_path, opts.target, opts.cpu)?)?
 }
 
 priv fn dev_has_native(opts: ConductBuildOptions) -> bool {

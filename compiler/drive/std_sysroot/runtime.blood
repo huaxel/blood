@@ -374,6 +374,7 @@ fn k2_std_resolve_layer1_ref(
     host_cache: Option<str>,
     access: blood.emit.HostCacheAccess,
     target: str,
+    cpu: Option<str>,
 ) -> Option<blood.dev.Layer1Ref> needs { std.os.Libc, std.sys.Fs } {
     if k2_std_dev_runtime_ref(lib, target) is .Some(bundled) { return .Some(bundled) }
     if !lib.k2 || lib.key == blood_core.ContentDigest.zero() || !(access is .ReadWrite) { return .None }
@@ -386,7 +387,7 @@ fn k2_std_resolve_layer1_ref(
     let provider_dir = blood.emit.dev_provider_cache_dir(true, objs_dir, host_cache, access)
     let l1_cache = blood.emit.dev_layer1_cache_dir(objs_dir, host_cache, access)
     let cc_path = blood.drive_core.cc_program()
-    if blood.emit.probe_dev_layer1_x64(lib.key, l1_cache, cc_path, target, identity.emitter) is .Some(hit) {
+    if blood.emit.probe_dev_layer1_x64(lib.key, l1_cache, cc_path, target, identity.emitter, cpu) is .Some(hit) {
         let digest = blood.digest(blood.dev.LAYER1_EXPORTS_DOMAIN, blood.dev.layer1_encode_exports(hit.manifest).view_of())
         return .Some(blood.dev.Layer1Ref { dir: hit.dir, exports_digest: digest, from_std_store: false })
     }
@@ -426,7 +427,7 @@ fn k2_std_resolve_layer1_ref(
     // `make_dir_all` never leaves `provider_dir` at 0755 under normal `umask 022`.
     let prov_root = (try blood.dev_x64.cache_root(provider_dir)).ok() ?? return .None
     let l1_ready = "$prov_root/${blood.emit.LAYER1_CACHE_SUBDIR}"
-    let resolved = blood.emit.dev_resolve_layer1_x64(.None, .Some(lib.key), .Some(move prog), l1_ready, cc_path, target, identity.emitter, ingest_workers(), access)
+    let resolved = blood.emit.dev_resolve_layer1_x64(.None, .Some(lib.key), .Some(move prog), l1_ready, cc_path, target, identity.emitter, ingest_workers(), access, cpu)
     let .Some(hit) = resolved else { return .None }
     let digest = blood.digest(blood.dev.LAYER1_EXPORTS_DOMAIN, blood.dev.layer1_encode_exports(hit.manifest).view_of())
     .Some(blood.dev.Layer1Ref { dir: hit.dir, exports_digest: digest, from_std_store: false })

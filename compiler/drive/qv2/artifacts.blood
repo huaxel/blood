@@ -845,11 +845,10 @@ priv fn qv2_binary_archived(
     let target = try { blood.drive_core.Target.parse_or_host(prog.target)? } catch {
         blood.drive_core.TargetInvalid.Unrecognized { text } => fail HostRefusal { text: blood.drive_core.unrecognized_target_message(text) }
     }
-    let .Build { dev, kind, symbols, strip_blame, rt_prefix, sanitizer, lto, pgo, opt, wasm_stack_size, .. } = cmd else { fail HostRefusal { text: "expected a build request" } }
-    let cc_path = try { blood.drive_core.cc_program_for_link(target, kind, sanitizer)? } catch {
+    let .Build { dev, kind, symbols, strip_blame, rt_prefix, sanitizer, lto, pgo, opt, wasm_stack_size, cpu, .. } = cmd else { fail HostRefusal { text: "expected a build request" } }    let cc_path = try { blood.drive_core.cc_program_for_link(target, kind, sanitizer)? } catch {
         why => fail HostRefusal { text: blood.diag.render_fault(why, .Compact) }
     }
-    let knobs = blood.drive_core.BuildKnobs { lto, pgo: pgo.clone(), opt }
+    let knobs = blood.drive_core.BuildKnobs { lto, pgo: pgo.clone(), opt, cpu: cpu.clone() }
     let purpose: blood.drive_core.EmitPurpose = if dev { .Dev } else { .Release }
     // Preflight both cold builds and warm link-only rebuilds before IR emission, object receipts,
     // or `wasm-ld` so a Clang lacking the `wasm32` backend is blamed up front.
@@ -1513,7 +1512,7 @@ fn qv2_artifacts(
             }
         }
         if prefetched.len() == 0 { prefetched = Map.new() }
-        let .Build { out, dev, emit_ir, emit_header, rt_prefix, gpu_emit, gpu_arch, symbols, opt, .. } = env.cmd else { fail HostRefusal { text: "expected a build request" } }
+        let .Build { out, dev, emit_ir, emit_header, rt_prefix, gpu_emit, gpu_arch, symbols, opt, cpu, .. } = env.cmd else { fail HostRefusal { text: "expected a build request" } }
         product.warnings = []
         if native_simulation_warning(link, env.request) is .Some(warning) { product.warnings.push(warning) }
         if !(gpu_emit is .None) {
@@ -1580,7 +1579,7 @@ fn qv2_artifacts(
             release_session_for_emit(mut cs, mut link)
             blood.drive_core.advance_span(mut prof, mut phase, .Emit)
             let report = try {
-                blood.emit.emit_ir_export(mut disk, library_prog, env.identity.emitter, root.name, triple, out, root.native)?
+                blood.emit.emit_ir_export(mut disk, library_prog, env.identity.emitter, root.name, triple, out, root.native, cpu)?
             } catch {
                 ef => fail HostRefusal { text: blood.diag.render_fault(blood.emit.emit_fault_to_fault(ef, root.name), .Compact) }
             }
@@ -1618,11 +1617,11 @@ fn qv2_artifacts(
             let img_objs_lease = acquire_objs_read_lease(env.host_cache.to_owned(), img_access)
             defer release_objs_read_lease(move img_objs_lease)
             let std_dev_runtime: Option<blood.dev.Layer1Ref> = if is_x64 {
-                k2_std_resolve_layer1_ref(env.lib.to_owned(), env.std_cache.to_owned(), env.identity.to_owned(), env.request.to_owned(), "${env.db}/k2-objects", env.host_cache.to_owned(), img_access, triple)
+                k2_std_resolve_layer1_ref(env.lib.to_owned(), env.std_cache.to_owned(), env.identity.to_owned(), env.request.to_owned(), "${env.db}/k2-objects", env.host_cache.to_owned(), img_access, triple, cpu)
             } else {
                 Option<blood.dev.Layer1Ref>.None
             }
-            let (published_opt, pre_dev_proof) = qv2_image_with_pre_proof(mut cs, mut disk, root, env.identity, link, "${env.db}/k2-objects", env.host_cache.clone(), img_access, std_dev_runtime, out, triple, env.inv.read_only_store, want_receipt, sources, no_fallback)?
+            let (published_opt, pre_dev_proof) = qv2_image_with_pre_proof(mut cs, mut disk, root, env.identity, link, "${env.db}/k2-objects", env.host_cache.clone(), img_access, std_dev_runtime, out, triple, env.inv.read_only_store, want_receipt, sources, no_fallback, cpu)?
             if published_opt is .Some(published) {
                 try { blood.emit.retire_output_state_abi(out, mut disk)? } catch {
                     blood.drive_core.IoFailed { path, code } => fail HostRefusal { text: "cannot retire stale state ABI sidecar: ${blood.drive_core.io_code_text(path, code)}" }

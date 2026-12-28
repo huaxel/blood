@@ -370,12 +370,12 @@ priv fn layer1_build_locked(
     layer1_provision_and_publish(spec, compiled.obj_root, cc_path, emitter, move compiled.modules, move draft)?
 }
 
-priv fn layer1_host_key(std_key: blood_core.ContentDigest, cc_path: str, triple: str, emitter: compiler.UnitEmitterId) -> (compiler.LlvmTarget, CcIdentity, blood.Hash, DevProviderTool) needs { std.os.Libc } fails { EmitFault, blood.dev.Fallback } {
+priv fn layer1_host_key(std_key: blood_core.ContentDigest, cc_path: str, triple: str, emitter: compiler.UnitEmitterId, cpu: Option<str> = Option<str>.None) -> (compiler.LlvmTarget, CcIdentity, blood.Hash, DevProviderTool) needs { std.os.Libc } fails { EmitFault, blood.dev.Fallback } {
     let target = compiler.target_from_triple(triple) ?? fail EmitFault.InvalidTarget { target: triple.clone() }
     if !(target is .X86_64Linux) { fail blood.dev.Fallback { reason: "layer 1 requires x86_64 Linux target" } }
     let pin = dev_capture_provider_tool_for(true, cc_path, triple, [])
         ?? fail blood.dev.Fallback { reason: "cannot pin x64 layer 1 toolchain" }
-    let cc = dev_provider_cc(cc_path, triple)?
+    let cc = dev_provider_cc(cc_path, triple, cpu)?
     if cc.trust is .Unverified {
         fail blood.dev.Fallback { reason: "unverified compiler default config" }
     }
@@ -404,9 +404,9 @@ priv fn layer1_load_verified_cached(
 
 /// Probe `cache_root` for an already-verified private `0700` Layer 1 entry matching `std_key`
 /// without creating any directory or invoking a build.
-pub fn probe_dev_layer1_x64(std_key: blood_core.ContentDigest, cache_root: str, cc_path: str, target: str, emitter: compiler.UnitEmitterId) -> Option<ResolvedLayer1> needs { std.os.Libc } {
+pub fn probe_dev_layer1_x64(std_key: blood_core.ContentDigest, cache_root: str, cc_path: str, target: str, emitter: compiler.UnitEmitterId, cpu: Option<str> = Option<str>.None) -> Option<ResolvedLayer1> needs { std.os.Libc } {
     if cache_root == "" { return .None }
-    let (_, _, key, pin) = (try layer1_host_key(std_key, cc_path, target, emitter)).ok() ?? return .None
+    let (_, _, key, pin) = (try layer1_host_key(std_key, cc_path, target, emitter, cpu)).ok() ?? return .None
     let clean = emit_trim_slash(cache_root)
     let out_dir = "$clean/${key.hex()}"
     (try layer1_load_verified_cached(out_dir, key, target, cc_path, pin)).ok() ?? .None
@@ -421,8 +421,9 @@ pub fn ensure_dev_layer1_x64(
     cc_path: str,
     emitter: compiler.UnitEmitterId,
     workers: u64,
+    cpu: Option<str> = Option<str>.None,
 ) -> ResolvedLayer1 needs { std.os.Libc, std.sys.Fs } fails { EmitFault, blood.dev.Fallback } {
-    let (target, cc, key, pin) = layer1_host_key(std_key, cc_path, prog.target, emitter)?
+    let (target, cc, key, pin) = layer1_host_key(std_key, cc_path, prog.target, emitter, cpu)?
     let root = ensure_layer1_cache_root(cache_root)?
     let out_dir = "$root/${key.hex()}"
     if layer1_load_verified_cached(out_dir, key, prog.target, cc_path, pin)? is .Some(hit) {

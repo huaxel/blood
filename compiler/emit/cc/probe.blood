@@ -461,7 +461,11 @@ priv fn cc_resolve_cpu_override_for_host(cc_path: str, target: str, cpu_override
 }
 
 priv fn cc_cpu_override_for(cc_path: str, target: str) -> ResolvedCpu needs { std.os.Libc } {
-    cc_resolve_cpu_override_for_host(cc_path, target, cc_cpu_override(), blood.drive_core.physical_host_target())
+    cc_cpu_override_for_with(cc_path, target, Option<str>.None)
+}
+
+priv fn cc_cpu_override_for_with(cc_path: str, target: str, cpu: Option<str>) -> ResolvedCpu needs { std.os.Libc } {
+    cc_resolve_cpu_override_for_host(cc_path, target, cc_cpu_override_with(cpu), blood.drive_core.physical_host_target())
 }
 
 /// Probe `cc_path` once to build the `CcIdentity` folded into every object key.

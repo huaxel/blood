@@ -61,7 +61,7 @@ Three switches help find memory bugs (keep the `BLOOD_RT_` prefix):
 | iPhone and other Apple devices | Clang's default for the device |
 | WebAssembly | 128-bit SIMD, bulk memory, mutable globals, sign extension and saturating conversions |
 
-Override with `BLOOD_CPU`:
+Override with `BLOOD_CPU`, or per invocation with `--cpu NAME` on `blood build`, `blood run`, and `blood profile` (the flag wins over the environment variable):
 
 - `BLOOD_CPU=generic` omits the optional CPU flag on every target, including `-msimd128` on WebAssembly
   (keeping the other four features above; SIMD lowers without `simd128`). `BLOOD_CPU=no-simd128` also

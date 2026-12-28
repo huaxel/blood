@@ -249,9 +249,17 @@ priv fn emit_cc_flags_for_resolved(purpose: blood.drive_core.EmitPurpose, target
     out
 }
 
+/// `cpu` when the CLI passed `--cpu`, else `BLOOD_CPU` as given, or `""` when unset.
+priv fn cc_cpu_override_with(cpu: Option<str>) -> str {
+    match cpu {
+        Option.Some(value) => value.clone()
+        Option.None => provide { std.os.Libc } { blood.drive_core.env_text("BLOOD_CPU") }
+    }
+}
+
 /// `BLOOD_CPU` as given, or `""` when unset.
 priv fn cc_cpu_override() -> str {
-    provide { std.os.Libc } { blood.drive_core.env_text("BLOOD_CPU") }
+    cc_cpu_override_with(Option<str>.None)
 }
 
 /// The LTO a Release compile with `cc_path` for `target` emits bitcode for, given the `requested`

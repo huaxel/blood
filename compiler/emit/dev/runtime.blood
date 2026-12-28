@@ -51,6 +51,7 @@ pub fn dev_resolve_layer1_x64(
     emitter: compiler.UnitEmitterId,
     workers: u64,
     access: HostCacheAccess,
+    cpu: Option<str> = Option<str>.None,
 ) -> Option<ResolvedLayer1> needs { std.os.Libc, std.sys.Fs } {
     if !blood.dev_x64.supported() || !(compiler.target_from_triple(target) is .Some(.X86_64Linux)) {
         return .None
@@ -66,11 +67,11 @@ pub fn dev_resolve_layer1_x64(
     }
     if cache_root == "" { return .None }
     let .Some(sk) = std_key else { return .None }
-    if probe_dev_layer1_x64(sk, cache_root, cc_path, target, emitter) is .Some(hit) {
+    if probe_dev_layer1_x64(sk, cache_root, cc_path, target, emitter, cpu) is .Some(hit) {
         return .Some(hit)
     }
     let .Some(prog) = lazy_prog else { return .None }
-    let built: Option<ResolvedLayer1> = try ensure_dev_layer1_x64(move prog, sk, cache_root, cc_path, emitter, workers)
+    let built: Option<ResolvedLayer1> = try ensure_dev_layer1_x64(move prog, sk, cache_root, cc_path, emitter, workers, cpu)
     match built {
         .Some(hit) if hit.manifest.target == target => .Some(hit)
         _ => .None
@@ -99,12 +100,8 @@ pub fn dev_provider_cache_dir(x64: bool, objs_dir: str, host_cache: Option<str>,
     fallback
 }
 
-pub fn dev_provider_cc(path: str, target: str) -> CcIdentity needs { std.os.Libc } fails { EmitFault } {
-    if compiler.target_from_triple(target) is .Some(.X86_64Linux) {
-        cc_identity_from_digest(emit_cc_digest(path, target, .Dev)?)
-    } else {
-        cc_identity_from_digest(emit_cc_digest_clang(path, target, .Dev)?)
-    }
+pub fn dev_provider_cc(path: str, target: str, cpu: Option<str> = Option<str>.None) -> CcIdentity needs { std.os.Libc } fails { EmitFault } {
+    cc_identity_from_digest(emit_cc_digest_with_knobs(path, target, .Dev, blood.drive_core.LinkKind.Executable, blood.drive_core.BuildKnobs { cpu: cpu.clone() })?)
 }
 
 /// Keep optimized std modules independent of the user companion.

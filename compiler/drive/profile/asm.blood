@@ -938,7 +938,7 @@ fn prof_run_asm_report(
     if want_mca && first_name != "" {
         let is_arm64 = parsed_target is .Some(t) && t.arch() is .Aarch64
         let (clean_asm, insn_count) = prof_asm_sanitize_for_mca(first_raw_lines, is_arm64)
-        let mcpu = prof_asm_mca_cpu_for(target.triple, is_phys_host, target.cpu, blood.drive_core.env_text("BLOOD_CPU"))
+        let mcpu = prof_asm_mca_cpu_for(target.triple, is_phys_host, target.cpu, req.cpu.clone() ?? blood.drive_core.env_text("BLOOD_CPU"))
         let mca_tool = blood.drive_core.find_host_tool_for_cc("llvm-mca", blood.drive_core.ToolKind.Llvm, cc_path)
         let (mo, mnote) = prof_asm_run_mca(move ProfAsmMcaRunSpec {
             tool: mca_tool,
@@ -957,7 +957,7 @@ fn prof_run_asm_report(
 
     let diff_opt: Option<ProfileAsmDiff> = .None
     if diff_asm_opt is Option.Some(dspec) && take > 0u64 {
-        let cpu_ov = blood.drive_core.env_text("BLOOD_CPU")
+        let cpu_ov = req.cpu.clone() ?? blood.drive_core.env_text("BLOOD_CPU")
         let mcpu_d = prof_asm_mca_cpu_for(target.triple, is_phys_host, target.cpu, cpu_ov)
         match prof_asm_run_diff(
             dspec,

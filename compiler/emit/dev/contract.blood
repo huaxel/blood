@@ -158,6 +158,8 @@ pub struct DevContract {
     jobs: u64
     /// Optional Layer 1 development runtime reference (bundled `std-store` or private cache).
     std_dev_runtime: Option<blood.dev.Layer1Ref> = .None
+    /// Explicit `--cpu` override; `None` reads `BLOOD_CPU`.
+    cpu: Option<str> = .None
 }
 
 /// The complete, inexpensive metadata plus locations. UnitInputs are pulled

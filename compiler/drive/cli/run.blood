@@ -101,13 +101,17 @@ priv fn run_hash_str(mut h: std.hash.Blake3, s: str) {
 }
 
 /// Full 64 lowercase hex digits of domain-separated, length-framed BLAKE3 for a workspace build.
-pub fn run_workspace_cache_key(target_entry: str, mode: RunBuildMode, target: str, gpu_arch: str = "") -> str {
+pub fn run_workspace_cache_key(target_entry: str, mode: RunBuildMode, target: str, gpu_arch: str = "", cpu: Option<str> = Option<str>.None) -> str {
     let h = std.hash.Blake3.derive_key(RUN_WORKSPACE_KEY_DOMAIN)
     run_hash_str(mut h, target_entry)
     run_hash_str(mut h, run_mode_label(mode))
     run_hash_str(mut h, if mode.symbols { "1" } else { "0" })
     run_hash_str(mut h, target)
     if gpu_arch != "" { run_hash_str(mut h, gpu_arch) }
+    match cpu {
+        Option.Some(value) => { run_hash_str(mut h, "cpu"); run_hash_str(mut h, value) }
+        Option.None => {}
+    }
     blood.Hash.hex(blood.hash_from_bytes(h.finish()))
 }
 
@@ -194,6 +198,7 @@ priv fn run_script_env_identity(
     identity: blood.emit.BinaryIdentity,
     target: str,
     mode: RunBuildMode,
+    cpu: Option<str> = Option<str>.None,
 ) -> Option<RunScriptEnv> needs { std.os.Libc } {
     if blood.drive_core.host_target().is_apple() && blood.drive_core.env_text("TOOLCHAINS") != "" {
         return .None
@@ -201,7 +206,8 @@ priv fn run_script_env_identity(
     if !(blood.drive_core.pgo_mode() is .Off) {
         return .None
     }
-    if blood.emit.cc_is_native_cpu_override(blood.drive_core.env_text("BLOOD_CPU")) {
+    let raw_cpu = cpu.clone() ?? blood.drive_core.env_text("BLOOD_CPU")
+    if blood.emit.cc_is_native_cpu_override(raw_cpu) {
         return .None
     }
     let parsed_target = (try blood.drive_core.Target.parse_or_host(target)).ok() ?? return .None
@@ -209,7 +215,7 @@ priv fn run_script_env_identity(
     let cc_path = (try blood.drive_core.cc_program_for_link(parsed_target, .Executable, .None)).ok() ?? return .None
     let link_driver = observe_link_driver(cc_path) ?? return .None
     let info = (try blood.emit.emit_cc_digest_for_build(
-        cc_path, target, purpose, .Executable, .None, blood.drive_core.BuildKnobs {},
+        cc_path, target, purpose, .Executable, .None, blood.drive_core.BuildKnobs { cpu: cpu.clone() },
     )).ok() ?? return .None
     let cc = blood.emit.cc_identity_from_digest(info)
     if cc.trust is .Unverified {
@@ -1898,6 +1904,7 @@ priv fn run_workspace_resolve(
     explicit_env: Option<Vec<str>>,
     opts: std.sys.SpawnOptions,
     gpu_arch: str = "",
+    cpu: Option<str> = Option<str>.None,
 ) -> blood.diag.Rendered needs { std.os.Libc } {
     if !disk.is_system() {
         return cli_usage_refusal("`blood run` requires a real filesystem checkout; the in-memory legacy driver is removed", inv.format)
@@ -1926,6 +1933,7 @@ priv fn run_workspace_resolve(
         symbols: mode.symbols,
         kind: blood.drive_core.LinkKind.Executable,
         gpu_arch: gpu_arch.clone(),
+        cpu: cpu.clone(),
     }
     let probe_inv = CliInvocation { cmd: probe_cmd.clone(), verb: "build", ..resolved_inv.clone() }
     let root: str = try {
@@ -1946,10 +1954,10 @@ priv fn run_workspace_resolve(
     if qv2_unknown_target_refusal(effective_target) is .Some(why) {
         return qv2_host_refused(HostRefusal { text: why }, inv.format, 1)
     }
-    let Command.Build { entry: resolved_entry, target: res_target, dev: res_dev, symbols: res_symbols, kind: res_kind, state_type: res_state, emit_header: res_header, emit_ir: res_emit_ir, rt_prefix: res_rt_prefix, sanitizer: res_san, lto: res_lto, pgo: res_pgo, opt: res_opt, gpu_arch: res_gpu_arch, .. } = move resolved_cmd else {
+    let Command.Build { entry: resolved_entry, target: res_target, dev: res_dev, symbols: res_symbols, kind: res_kind, state_type: res_state, emit_header: res_header, emit_ir: res_emit_ir, rt_prefix: res_rt_prefix, sanitizer: res_san, lto: res_lto, pgo: res_pgo, opt: res_opt, gpu_arch: res_gpu_arch, cpu: res_cpu, .. } = move resolved_cmd else {
         return cli_usage_refusal("expected a build target for `blood run`", inv.format)
     }
-    let key = run_workspace_cache_key(resolved_entry, mode, effective_target, res_gpu_arch)
+    let key = run_workspace_cache_key(resolved_entry, mode, effective_target, res_gpu_arch, cpu)
     let bin_leaf = "$key${run_exe_ext(effective_target)}"
     if inv.read_only_store {
         let scratch = try { blood.drive_core.scratch_work_dir("blood-run")? } catch {
@@ -1959,7 +1967,7 @@ priv fn run_workspace_resolve(
         }
         defer { run_remove_tree_quiet(scratch) }
         let cache_bin = blood.drive_core.path_join_sep(scratch, bin_leaf)
-        let final_cmd = Command.Build { entry: resolved_entry, out: cache_bin.clone(), target: res_target, dev: res_dev, symbols: res_symbols, kind: res_kind, state_type: res_state, emit_header: res_header, emit_ir: res_emit_ir, rt_prefix: res_rt_prefix, sanitizer: res_san, lto: res_lto, pgo: res_pgo, opt: res_opt, gpu_arch: res_gpu_arch.clone() }
+        let final_cmd = Command.Build { entry: resolved_entry, out: cache_bin.clone(), target: res_target, dev: res_dev, symbols: res_symbols, kind: res_kind, state_type: res_state, emit_header: res_header, emit_ir: res_emit_ir, rt_prefix: res_rt_prefix, sanitizer: res_san, lto: res_lto, pgo: res_pgo, opt: res_opt, gpu_arch: res_gpu_arch.clone(), cpu: res_cpu.clone() }
         let built = run_build_workspace(resolved_inv, identity, root, move final_cmd, mut tel, std_source)
         if built.code != 0u8 { return built }
         return run_spawn_and_render(cache_bin, args, explicit_env, opts)
@@ -1974,7 +1982,7 @@ priv fn run_workspace_resolve(
     defer std.os.DirFd.close_quiet(move run_fd)
     let run_id = k2_std_fd_id(run_fd)
     let run_dir = std.path.join_in(flavor, clean_db, "run")
-    let final_cmd = Command.Build { entry: resolved_entry, out: std.path.join_in(flavor, run_dir, bin_leaf), target: res_target, dev: res_dev, symbols: res_symbols, kind: res_kind, state_type: res_state, emit_header: res_header, emit_ir: res_emit_ir, rt_prefix: res_rt_prefix, sanitizer: res_san, lto: res_lto, pgo: res_pgo, opt: res_opt, gpu_arch: res_gpu_arch.clone() }
+    let final_cmd = Command.Build { entry: resolved_entry, out: std.path.join_in(flavor, run_dir, bin_leaf), target: res_target, dev: res_dev, symbols: res_symbols, kind: res_kind, state_type: res_state, emit_header: res_header, emit_ir: res_emit_ir, rt_prefix: res_rt_prefix, sanitizer: res_san, lto: res_lto, pgo: res_pgo, opt: res_opt, gpu_arch: res_gpu_arch.clone(), cpu: res_cpu }
     let cursor_key = run_cursor_lock_key(final_cmd, effective_target)
     let slot = RunCacheTarget { run_dir: run_dir.clone(), cursor_key, key, cache_leaf: bin_leaf }
     let staged = match move run_build_private_bin(resolved_inv, identity, root, move final_cmd, mut tel, std_source, run_fd, run_id, slot, uid) {
@@ -1999,6 +2007,7 @@ priv fn run_build_script(
     cc_capture: CcCapture,
     host_cache_access: blood.host.CacheAccess,
     gpu_arch: str = "",
+    cpu: Option<str> = Option<str>.None,
 ) -> (blood.diag.Rendered, Option<ObservedBuildCc>) needs { std.os.Libc } {
     let build_cmd = Command.Build {
         entry: stage.entry.clone(),
@@ -2008,6 +2017,7 @@ priv fn run_build_script(
         symbols: mode.symbols,
         kind: blood.drive_core.LinkKind.Executable,
         gpu_arch: gpu_arch.clone(),
+        cpu: cpu.clone(),
     }
     // The staged store under `stage.db` is always a brand-new ephemeral scratch store; keeping
     // `build_inv.read_only_store = false` allows staging it even when `host_cache_access` is
@@ -2061,6 +2071,7 @@ priv fn run_script_with(
     explicit_env: Option<Vec<str>>,
     opts: std.sys.SpawnOptions,
     gpu_arch: str = "",
+    cpu: Option<str> = Option<str>.None,
 ) -> blood.diag.Rendered needs { std.os.Libc } {
     if !disk.is_system() {
         return cli_usage_refusal("`blood run` requires a real filesystem checkout; the in-memory legacy driver is removed", inv.format)
@@ -2128,7 +2139,7 @@ priv fn run_script_with(
     let dsym = run_script_dsym_mode(std.os.target(), effective_target, mode)
     let uid = blood.drive_core.host_geteuid()
     let (cache_slot, expected_env): (Option<(str, str)>, Option<RunScriptEnv>) = if !inv.read_only_store && !run_script_cache_bypassed() && gpu_cache_ok && cache_base is .Some(cb) {
-        match run_script_env_identity(identity, effective_target, mode) {
+        match run_script_env_identity(identity, effective_target, mode, cpu) {
             .Some(env) => {
                 let key = run_script_cache_key(RunScriptKeyInput {
                     image: identity.image,
@@ -2181,7 +2192,7 @@ priv fn run_script_with(
     }
     if stage_err is Option.Some(err) { return err }
     let cc_capture: CcCapture = if stage_in_cache && expected_env is .Some { .Record } else { .Off }
-    let (built, observed_cc) = run_build_script(inv, identity, stage, mode, effective_target, mut tel, move lib, cc_capture, host_cache_access, gpu_arch)
+    let (built, observed_cc) = run_build_script(inv, identity, stage, mode, effective_target, mut tel, move lib, cc_capture, host_cache_access, gpu_arch, cpu)
     if built.code != 0u8 { return built }
     let bin_ready = run_chmod_file_0700(stage.out_bin)
     if bin_ready && stage_in_cache && cache_slot is .Some((cb, key)) && expected_env is .Some(expected) {
@@ -2204,7 +2215,7 @@ priv fn run_script_with(
         }
         let env_held = gpu_env_held && observed_cc is .Some(obs)
             && obs == expected.toolchain
-            && run_script_env_identity(identity, effective_target, mode) is .Some(after)
+            && run_script_env_identity(identity, effective_target, mode, cpu) is .Some(after)
             && after.digest == expected.digest
         if env_held && run_try_publish_script_bin(cb, key, stage_dir, bin_name, uid, dsym) {
             let cache_bin = blood.drive_core.path_join_sep(blood.drive_core.path_join_sep(cb, key), bin_name)
@@ -2228,6 +2239,7 @@ priv fn exec_run(
     args: Vec<str>,
     mut tel: blood.diag.CallTelemetry,
     gpu_arch: str = "",
+    cpu: Option<str> = Option<str>.None,
 ) -> blood.diag.Rendered needs { std.os.Libc } {
     let mode = RunBuildMode {
         profile: if dev { RunOptProfile.Dev } else { RunOptProfile.Release },
@@ -2255,7 +2267,7 @@ priv fn exec_run(
             .Err(refusal) => return refusal
         }
         image = id.image
-        return run_script_with(disk, inv, id, target_entry, mode, target, args, mut tel, cache_base, .Default, .None, run_default_spawn_opts(), gpu_arch)
+        return run_script_with(disk, inv, id, target_entry, mode, target, args, mut tel, cache_base, .Default, .None, run_default_spawn_opts(), gpu_arch, cpu)
     }
-    run_workspace_resolve(mut disk, inv, identity, mut image, target_entry, mode, target, args, mut tel, .None, .Default, .None, run_default_spawn_opts(), gpu_arch)
+    run_workspace_resolve(mut disk, inv, identity, mut image, target_entry, mode, target, args, mut tel, .None, .Default, .None, run_default_spawn_opts(), gpu_arch, cpu)
 }

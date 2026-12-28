@@ -572,6 +572,24 @@ test "emit_cc_flags_with_opt, emit_llvm_options, emit_unit_opt_level, and emit_c
     }
 }
 
+test "emit_cc_digest_with_knobs honors --cpu over BLOOD_CPU" {
+    provide { std.os.Libc } {
+        let saved = provide { std.sys.SystemEnv } { std.sys.Env.var("BLOOD_CPU") } ?? ""
+        defer { blood.drive_core.host_setenv("BLOOD_CPU", saved) }
+        let host = blood.drive_core.host_target_triple()
+        let cpu_name = if host.starts_with("x86_64") { "x86-64-v4" } else if host.starts_with("aarch64") || host.starts_with("arm64") { "apple-m4" } else { "generic" }
+        blood.drive_core.host_setenv("BLOOD_CPU", "generic")
+        let cc = blood.drive_core.cc_program()
+        let rel = blood.drive_core.EmitPurpose.Release
+        let exe = blood.drive_core.LinkKind.Executable
+        let env_generic = emit_cc_digest_for(cc, host, rel, exe)?
+        let flag = emit_cc_digest_with_knobs(cc, host, rel, exe, blood.drive_core.BuildKnobs { cpu: .Some(cpu_name.clone()) })?
+        let flag_generic = emit_cc_digest_with_knobs(cc, host, rel, exe, blood.drive_core.BuildKnobs { cpu: .Some("generic") })?
+        assert flag_generic.digest == env_generic.digest
+        if cpu_name != "generic" { assert flag.digest != env_generic.digest }
+    }
+}
+
 test "emit_cc_digest_with_knobs rejects unsupported explicit Wasm overrides while keeping omitted defaults and env fallback" {
     let rel = blood.drive_core.EmitPurpose.Release
     let dev = blood.drive_core.EmitPurpose.Dev

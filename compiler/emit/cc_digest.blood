@@ -74,7 +74,7 @@ pub fn emit_cc_digest_with_knobs(cc_path: str, target: str, purpose: blood.drive
     cc_validate_build_knobs(target, purpose, knobs)?
     // In-process libLLVM has no TLS-dialect option; a Linux musl cdylib named gnu2 must take the
     // clang child path that carries the flag in its identity and argv.
-    if !cc_tls_gnu2_needed(kind, target) && emit_cc_in_process_with_knobs(purpose, target, kind, knobs) && emit_cc_digest_libllvm_with(cc_path, target, purpose, knobs.opt) is .Some(info) {
+    if !cc_tls_gnu2_needed(kind, target) && emit_cc_in_process_with_knobs(purpose, target, kind, knobs) && emit_cc_digest_libllvm_with(cc_path, target, purpose, knobs.opt, knobs.cpu) is .Some(info) {
         return info
     }
     emit_cc_digest_clang_with(cc_path, target, purpose, kind, knobs)?
@@ -179,10 +179,10 @@ priv fn emit_cc_digest_libllvm_resolved(cc_path: str, target: str, content: bloo
 /// Uses `libllvm_locate` and, for automatic Linux `wasm32` selection, ELF64 header reads only
 /// (never loads the shared library on warm cache hits).
 priv fn emit_cc_digest_libllvm(cc_path: str, target: str, purpose: blood.drive_core.EmitPurpose) -> Option<CcDigestInfo> needs { std.os.Libc } {
-    emit_cc_digest_libllvm_with(cc_path, target, purpose, Option<blood.drive_core.OptLevel>.None)
+    emit_cc_digest_libllvm_with(cc_path, target, purpose, Option<blood.drive_core.OptLevel>.None, Option<str>.None)
 }
 
-priv fn emit_cc_digest_libllvm_with(cc_path: str, target: str, purpose: blood.drive_core.EmitPurpose, opt: Option<blood.drive_core.OptLevel>) -> Option<CcDigestInfo> needs { std.os.Libc } {
+priv fn emit_cc_digest_libllvm_with(cc_path: str, target: str, purpose: blood.drive_core.EmitPurpose, opt: Option<blood.drive_core.OptLevel>, cpu: Option<str> = Option<str>.None) -> Option<CcDigestInfo> needs { std.os.Libc } {
     let .Some(loc) = libllvm_locate() else { return Option<CcDigestInfo>.None }
     // Automatic Linux wasm32 selection falls back to clang before cache lookup when the located
     // libLLVM omits the host target (registered by libllvm_load) or WebAssembly. Explicit
@@ -199,7 +199,7 @@ priv fn emit_cc_digest_libllvm_with(cc_path: str, target: str, purpose: blood.dr
     }
     let .Some(content) = tool_content(emit_toolchain_cache_dir(), loc.path, "libllvm") else { return .None }
     let norm = cc_target_normalized(target)
-    let raw_cpu = cc_cpu_override()
+    let raw_cpu = cc_cpu_override_with(cpu)
     let host = blood.drive_core.physical_host_target()
     let cpu_cc = if cc_is_native_cpu_override(raw_cpu) && cc_target_matches_host(norm, host) { cc_resolve_path(cc_path) ?? "" } else { cc_path.clone() }
     let resolved = cc_resolve_cpu_override_for_host(cpu_cc, norm, raw_cpu, host)
@@ -296,7 +296,7 @@ priv fn emit_cc_clang_identity_for_host(cc_path: str, target: str, purpose: bloo
     } else {
         pgo_policy
     }
-    let resolved = cc_resolve_cpu_override_for_host(path, norm, cc_cpu_override(), host)
+    let resolved = cc_resolve_cpu_override_for_host(path, norm, cc_cpu_override_with(knobs.cpu), host)
     let gnu2 = cc_tls_gnu2_supported_version(version)
     let base_flags = emit_cc_flags_with_opt(cc_target_flags_for_kind_resolved(purpose, norm, resolved, cc_lto_policy_with_raw(cc_path, path, norm, purpose, kind, knobs.lto), pgo, kind, gnu2), knobs.opt)
     let sysroot: Option<str> = if target_info is .Some(pt) && pt.is_android() {
@@ -313,6 +313,12 @@ priv fn emit_cc_clang_identity_for_host(cc_path: str, target: str, purpose: bloo
 
 priv fn emit_cc_digest_clang_with(cc_path: str, target: str, purpose: blood.drive_core.EmitPurpose, kind: blood.drive_core.LinkKind, knobs: blood.drive_core.BuildKnobs) -> CcDigestInfo needs { std.os.Libc } fails { EmitFault } {
     emit_cc_digest_from_identity(cc_path, emit_cc_clang_identity_with(cc_path, target, purpose, kind, knobs)?)
+}
+
+/// `emit_cc_digest_clang_with` for callers that must force a Clang child (remarks, profiling)
+/// while honoring explicit `--cpu`/`--opt` overrides.
+pub fn emit_cc_digest_clang_with_knobs(cc_path: str, target: str, purpose: blood.drive_core.EmitPurpose, kind: blood.drive_core.LinkKind, knobs: blood.drive_core.BuildKnobs) -> CcDigestInfo needs { std.os.Libc } fails { EmitFault } {
+    emit_cc_digest_clang_with(cc_path, target, purpose, kind, knobs)?
 }
 
 priv fn emit_shard_obj_name(cc: CcIdentity, bytes_hex: str) -> str {

@@ -260,6 +260,22 @@ test "DX1 globals work on either side of the verb and test filters reach the com
     assert release.cmd is Command.Build { dev: false, symbols: false, .. }
 }
 
+test "DX1 --cpu overrides BLOOD_CPU on build, run, and profile" {
+    let built = parse_args(["build", "app.main", "--cpu", "x86-64-v4", "-o", "app"], "default", blood.diag.RenderFormat.Tty)?
+    assert built.cmd is Command.Build { cpu: Option.Some("x86-64-v4"), .. }
+    let ran = parse_args(["run", "app.main", "--cpu", "generic"], "default", blood.diag.RenderFormat.Tty)?
+    assert ran.cmd is Command.Run { cpu: Option.Some("generic"), .. }
+    let prof = parse_args(["profile", "app.main", "--cpu", "native"], "default", blood.diag.RenderFormat.Tty)?
+    match prof.cmd {
+        Command.Profile { req } => assert req.cpu is Option.Some("native")
+        _ => assert false
+    }
+    assert (try parse_args(["build", "app.main", "--cpu", "  "], "default", blood.diag.RenderFormat.Tty)) is Result.Err
+    let ir_cpu = parse_args(["build", "app.main", "--emit-ir", "--cpu", "generic", "-o", "ir"], "default", blood.diag.RenderFormat.Tty)?
+    assert ir_cpu.cmd is Command.Build { emit_ir: true, cpu: Option.Some("generic"), .. }
+    assert (try parse_args(["profile", "app.main", "--bin", "app", "--cpu", "generic"], "default", blood.diag.RenderFormat.Tty)) is Result.Err
+}
+
 test "DX1 json parse errors stay machine readable before any store opens" {
     provide { std.os.Libc } {
         let disk = blood.drive_core.mem_files()
