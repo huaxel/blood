@@ -384,6 +384,116 @@ priv fn ptx_emit_gpu_direct(
     false
 }
 
+/// Emit a shared `std.gpu` builtin (`BirOp.Ptx` with `__blood_gpu_*` spec) on AMDGCN or SPIR-V
+/// using the target's device runtime helpers and target-neutral LLVM IR.
+pub fn emit_gpu_device_op(
+    mut e: Emit,
+    mut fe: FnEmitter,
+    m: BirModule,
+    c: FnCtx,
+    dst: Option<u32>,
+    args: Vec<u32>,
+    spec: str,
+    imm_mask: u64,
+    imms: Vec<u64>,
+) fails { BodyGap } {
+    let sp = ptx_or_gpu_spec_decode(spec) ?? fail BodyGap { reason: "invalid GPU builtin specification" }
+    if sp.infer || !sp.asm_text.starts_with("__blood_gpu_") || imm_mask != 0u64 || imms.len() != 0u64 {
+        fail BodyGap { reason: "@ptx inline assembly is only supported on nvptx64 (--emit=ptx|cubin)" }
+    }
+    let pc = match parse_ptx_constraints_allow_byte(sp.constraints, true) {
+        .Ok(value) => value,
+        .Err(_) => fail BodyGap { reason: "invalid GPU builtin constraints" },
+    }
+    if args.len() != pc.inputs.len() {
+        fail BodyGap { reason: "GPU builtin input count mismatch" }
+    }
+    let name = sp.asm_text["__blood_gpu_".len()..].clone()
+    match name {
+        "tid_x" | "ntid_x" | "ctaid_x" | "ctaid_y" | "ctaid_z" => {
+            ptx_builtin_arity(pc, args, 1u64, 0u64)?
+            let d = ptx_builtin_dst(dst)?
+            ptx_check_value_ty(m, c, d, "i32")?
+            let sym = match name {
+                "tid_x" => "__blood_gpu_tid",
+                "ntid_x" => "__blood_gpu_ntid",
+                "ctaid_x" => "__blood_gpu_bid_x",
+                "ctaid_y" => "__blood_gpu_bid_y",
+                _ => "__blood_gpu_bid_z",
+            }
+            inst_push(mut e.out, fe, "  ${reg_ssa(fe, d)} = call i32 @${sym}() nounwind")
+            return
+        }
+        "sync_threads" => {
+            ptx_builtin_arity(pc, args, 0u64, 0u64)?
+            inst_push(mut e.out, fe, "  call void @__blood_gpu_sync() convergent nounwind")
+            return
+        }
+        "fma_f32" => {
+            ptx_builtin_arity(pc, args, 1u64, 3u64)?
+            let d = ptx_builtin_dst(dst)?
+            ptx_check_value_ty(m, c, d, "float")?
+            for arg in args { ptx_check_value_ty(m, c, arg, "float")? }
+            inst_push(mut e.out, fe, "  ${reg_ssa(fe, d)} = call float @llvm.fma.f32(float ${reg_ssa(fe, args[0])}, float ${reg_ssa(fe, args[1])}, float ${reg_ssa(fe, args[2])}) nounwind")
+            return
+        }
+        "rsqrt_f32" | "ex2_f32" => {
+            ptx_builtin_arity(pc, args, 1u64, 1u64)?
+            let d = ptx_builtin_dst(dst)?
+            ptx_check_value_ty(m, c, d, "float")?
+            ptx_check_value_ty(m, c, args[0], "float")?
+            let sym = if name == "rsqrt_f32" { "__blood_gpu_rsqrt_f32" } else { "__blood_gpu_exp2_f32" }
+            inst_push(mut e.out, fe, "  ${reg_ssa(fe, d)} = call float @${sym}(float ${reg_ssa(fe, args[0])}) nounwind")
+            return
+        }
+        "rcp_f32" => {
+            ptx_builtin_arity(pc, args, 1u64, 1u64)?
+            let d = ptx_builtin_dst(dst)?
+            ptx_check_value_ty(m, c, d, "float")?
+            ptx_check_value_ty(m, c, args[0], "float")?
+            inst_push(mut e.out, fe, "  ${reg_ssa(fe, d)} = fdiv float 1.0, ${reg_ssa(fe, args[0])}")
+            return
+        }
+        _ => {}
+    }
+    if target_is_amdgcn(c.target) {
+        if name.starts_with("ld_g_v4_") && (name == "ld_g_v4_u32" || name == "ld_g_v4_f32") {
+            ptx_builtin_arity(pc, args, 4u64, 1u64)?
+            let d = ptx_builtin_dst(dst)?
+            ptx_emit_vector_load(mut e, mut fe, m, c, d, args, name)?
+            return
+        }
+        if name.starts_with("st_g_v4_") && (name == "st_g_v4_u32" || name == "st_g_v4_f32") {
+            ptx_builtin_arity(pc, args, 0u64, 5u64)?
+            ptx_emit_vector_store(mut e, mut fe, m, c, args, name)?
+            return
+        }
+        if name.starts_with("ld_g_") && !name.starts_with("ld_g_nc_") {
+            ptx_builtin_arity(pc, args, 1u64, 1u64)?
+            let d = ptx_builtin_dst(dst)?
+            ptx_emit_scalar_load(mut e, mut fe, m, c, d, args, name, .Global)?
+            return
+        }
+        if name.starts_with("st_g_") {
+            ptx_builtin_arity(pc, args, 0u64, 2u64)?
+            ptx_emit_scalar_store(mut e, mut fe, m, c, args, name, .Global)?
+            return
+        }
+        if name.starts_with("ld_s_") {
+            ptx_builtin_arity(pc, args, 1u64, 1u64)?
+            let d = ptx_builtin_dst(dst)?
+            ptx_emit_scalar_load(mut e, mut fe, m, c, d, args, name, .Shared)?
+            return
+        }
+        if name.starts_with("st_s_") {
+            ptx_builtin_arity(pc, args, 0u64, 2u64)?
+            ptx_emit_scalar_store(mut e, mut fe, m, c, args, name, .Shared)?
+            return
+        }
+    }
+    fail BodyGap { reason: "GPU builtin '$name' is not supported on this target yet" }
+}
+
 pub fn emit_ptx_op(
     mut e: Emit,
     mut fe: FnEmitter,

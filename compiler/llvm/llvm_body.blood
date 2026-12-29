@@ -117,6 +117,8 @@ pub fn push_core_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, scan: CheckScan, m
             push_runtime_op(mut e.out, mut fe, c, m, mut e.memo, op)?
         BirOp.Ptx { dst, args, spec, imm_mask, imms } => if fe.nvptx {
             emit_ptx_op(mut e, mut fe, m, c, dst, args, spec, imm_mask, imms)?
+        } else if target_is_amdgcn(c.target) || target_is_spirv(c.target) {
+            emit_gpu_device_op(mut e, mut fe, m, c, dst, args, spec, imm_mask, imms)?
         } else {
             fail BodyGap { reason: "@ptx is only supported on nvptx64 (--emit=ptx|cubin)" }
         }

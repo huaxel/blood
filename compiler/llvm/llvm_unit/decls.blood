@@ -318,6 +318,7 @@ priv fn op_may_add_c_decl(op: BirOp, target: LlvmTarget) -> bool {
         .MakeEnum => target_ptr_width(target) is .B32
         BirOp.MakeStackFn { captures, .. } => captures.len() > 0
         BirOp.Cast { kind, .. } => kind is BirCastKind.FloatToIntSatSigned || kind is BirCastKind.FloatToIntSatUnsigned
+        BirOp.Ptx { .. } => target_is_amdgcn(target) || target_is_spirv(target)
         _ => false
     }
 }
@@ -348,6 +349,23 @@ priv fn collect_unit_c_decls_with_own_isa(m: BirModule, target: LlvmTarget, isa:
                 }
             }
             if sig.kind is FfiKind.Address { has_addr = true }
+        }
+        if (target_is_amdgcn(target) || target_is_spirv(target)) && ops[oi] is BirOp.Ptx { spec, .. } {
+            if ptx_or_gpu_spec_decode(spec) is .Some(sp) && sp.asm_text.starts_with("__blood_gpu_") {
+                let name = sp.asm_text["__blood_gpu_".len()..].clone()
+                match name {
+                    "tid_x" => decls.push(c_decl("__blood_gpu_tid", "declare i32 @__blood_gpu_tid() nounwind")),
+                    "ntid_x" => decls.push(c_decl("__blood_gpu_ntid", "declare i32 @__blood_gpu_ntid() nounwind")),
+                    "ctaid_x" => decls.push(c_decl("__blood_gpu_bid_x", "declare i32 @__blood_gpu_bid_x() nounwind")),
+                    "ctaid_y" => decls.push(c_decl("__blood_gpu_bid_y", "declare i32 @__blood_gpu_bid_y() nounwind")),
+                    "ctaid_z" => decls.push(c_decl("__blood_gpu_bid_z", "declare i32 @__blood_gpu_bid_z() nounwind")),
+                    "sync_threads" => decls.push(c_decl("__blood_gpu_sync", "declare void @__blood_gpu_sync() convergent nounwind")),
+                    "fma_f32" => decls.push(c_decl("llvm.fma.f32", "declare float @llvm.fma.f32(float, float, float) nounwind")),
+                    "rsqrt_f32" => decls.push(c_decl("__blood_gpu_rsqrt_f32", "declare float @__blood_gpu_rsqrt_f32(float) nounwind")),
+                    "ex2_f32" => decls.push(c_decl("__blood_gpu_exp2_f32", "declare float @__blood_gpu_exp2_f32(float) nounwind")),
+                    _ => {}
+                }
+            }
         }
     }
     if has_addr { push_c_symbol_addr_decls(mut decls, target, ops) }
