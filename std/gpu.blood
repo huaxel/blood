@@ -1958,7 +1958,7 @@ pub fn ld_u32_at(base: u64, byte_idx: u64) -> u32 { provide { GpuDev } { GpuDev.
 pub fn ld_u16_at(base: u64, byte_idx: u64) -> u32 { provide { GpuDev } { GpuDev.ld_u16_at(base, byte_idx) } }
 
 /// Four consecutive 32-bit words at a 4-byte-aligned byte offset.
-pub fn ld_u32x4_at(base: u64, byte_idx: u64) -> simd<i32, 4> {
+@inline(always) @overflow(wrap) pub fn std.gpu.ld_u32x4_at(base: u64, byte_idx: u64) -> simd<i32, 4> {
     let lo = provide { GpuDev } { GpuDev.ld_u64_at(base, byte_idx) }
     let hi = provide { GpuDev } { GpuDev.ld_u64_at(base, byte_idx + 8u64) }
     std.simd.i32x4.from_array([
@@ -1970,7 +1970,7 @@ pub fn ld_u32x4_at(base: u64, byte_idx: u64) -> simd<i32, 4> {
 }
 
 /// Four consecutive 32-bit words at a 2-byte-aligned byte offset (ggml block scales).
-pub fn ld_u32x4_at2(base: u64, byte_idx: u64) -> simd<i32, 4> {
+@inline(always) @overflow(wrap) pub fn std.gpu.ld_u32x4_at2(base: u64, byte_idx: u64) -> simd<i32, 4> {
     let lo = provide { GpuDev } { GpuDev.ld_u64_at2(base, byte_idx) }
     let hi = provide { GpuDev } { GpuDev.ld_u64_at2(base, byte_idx + 8u64) }
     std.simd.i32x4.from_array([
@@ -1982,7 +1982,7 @@ pub fn ld_u32x4_at2(base: u64, byte_idx: u64) -> simd<i32, 4> {
 }
 
 /// Eight consecutive 32-bit words at a 16-byte-aligned byte offset.
-pub fn ld_u32x8_at(base: u64, byte_idx: u64) -> simd<i32, 8> {
+@inline(always) @overflow(wrap) pub fn std.gpu.ld_u32x8_at(base: u64, byte_idx: u64) -> simd<i32, 8> {
     let lo = std.gpu.ld_u32x4_at(base, byte_idx)
     let hi = std.gpu.ld_u32x4_at(base, byte_idx + 16u64)
     std.simd.i32x8.from_array([
@@ -2016,7 +2016,7 @@ pub fn st_half_f32(base: u64, idx: u64, val: f32) { provide { GpuDev } { GpuDev.
 pub fn st_u64(base: u64, idx: u64, val: u64) { provide { GpuDev } { GpuDev.st_u64(base, idx, val) } }
 
 /// Store four consecutive f32 values at element index `idx` in global buffer binding `base`.
-pub fn st_f32x4(base: u64, idx: u64, val: simd<f32, 4>) {
+@inline(always) @overflow(wrap) pub fn std.gpu.st_f32x4(base: u64, idx: u64, val: simd<f32, 4>) {
     let q = idx / 2u64
     let lo = val.lane(0u64).to_bits().to_u64() | (val.lane(1u64).to_bits().to_u64() << 32u64)
     let hi = val.lane(2u64).to_bits().to_u64() | (val.lane(3u64).to_bits().to_u64() << 32u64)
@@ -2142,7 +2142,7 @@ pub fn smem32_ld_half_f32(idx: i32) -> f32 { provide { GpuDev } { GpuDev.smem32_
 pub fn smem32_st_half_f32(idx: i32, val: f32) { provide { GpuDev } { GpuDev.smem32_st_half_f32(idx, val) } }
 
 /// Load four consecutive f32 values from the 32 KiB shared-memory window at word index `idx`.
-pub fn smem32_ld_f32x4(idx: i32) -> simd<f32, 4> {
+@inline(always) @overflow(wrap) pub fn std.gpu.smem32_ld_f32x4(idx: i32) -> simd<f32, 4> {
     let boff = idx << 2
     let lo = provide { GpuDev } { GpuDev.smem32_ld_u64_at(boff) }
     let hi = provide { GpuDev } { GpuDev.smem32_ld_u64_at(boff + 8) }
@@ -2155,7 +2155,7 @@ pub fn smem32_ld_f32x4(idx: i32) -> simd<f32, 4> {
 }
 
 /// Load eight consecutive f32 values from the 32 KiB shared-memory window at word index `idx`.
-pub fn smem32_ld_f32x8(idx: i32) -> simd<f32, 8> {
+@inline(always) @overflow(wrap) pub fn std.gpu.smem32_ld_f32x8(idx: i32) -> simd<f32, 8> {
     let boff = idx << 2
     let w0 = provide { GpuDev } { GpuDev.smem32_ld_u64_at(boff) }
     let w1 = provide { GpuDev } { GpuDev.smem32_ld_u64_at(boff + 8) }
