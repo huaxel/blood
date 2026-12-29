@@ -1547,7 +1547,8 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
         selected = move sel
         scoped_captured = move cap
     }
-    if cmd is .Build { gpu_emit: .None, emit_ir: false, .. } {
+    let direct_gpu_target = compiler.target_from_triple(qv2_target_triple(cmd)) is .Some(t) && (compiler.target_is_amdgcn(t) || compiler.target_is_spirv(t))
+    if !direct_gpu_target && cmd is .Build { gpu_emit: .None, emit_ir: false, .. } {
         let entry_paths: Vec<str> = [selected_root.path.clone() for selected_root in selected]
         gpu_pkgs = try {
             qv2_collect_gpu_kernel_pkgs(mut owner, decls.view_of(), program, entry_paths.view_of())?

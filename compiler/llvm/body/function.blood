@@ -162,8 +162,8 @@ pub fn prepare_function(mut e: Emit, mut run: FnEmit, m: BirModule) -> IrFnDef f
     let steps = run.steps
     let ops = run.ops
     let f = c.f
-    if f.kernel is Option.Some(_) && !c.nvptx {
-        fail BodyGap { reason: "@kernel functions can only be emitted for nvptx64 (--emit=ptx|cubin)" }
+    if f.kernel is Option.Some(_) && !c.nvptx && !(target_is_amdgcn(c.target) || target_is_spirv(c.target)) {
+        fail BodyGap { reason: "@kernel functions can only be emitted for nvptx64 (--emit=ptx|cubin), amdgcn-amd-amdhsa, or spirv-vulkan" }
     }
     // `@cold` outranks every size tier: the body stays out of line and LLVM lays its callers'
     // paths into it as unlikely. `IrFnDef.cold` writes `cold noinline` (`push_ir_fn_def`).

@@ -717,7 +717,7 @@ priv fn finish_fn_unit_in(input: UnitInput, m: BirModule, mut e: Emit, mut parts
             rows.push(external_global_row(TEST_SKIP_HOOK_SYM, move line))
         }
     }
-    if target_is_spirv(target) && input.function.export_name is Option.Some(_) {
+    if target_is_spirv(target) && (input.function.export_name is Option.Some(_) || input.function.kernel is Option.Some(_)) {
         rows.push(decl_row("@__blood_gpu_param_u32", "declare i32 @__blood_gpu_param_u32(i32, i32) nounwind"))
         rows.push(decl_row("@__blood_gpu_param_u64", "declare i64 @__blood_gpu_param_u64(i32, i32) nounwind"))
         rows.push(decl_row("@__blood_gpu_buffer_ptr", "declare ptr addrspace(11) @__blood_gpu_buffer_ptr(i32) nounwind"))

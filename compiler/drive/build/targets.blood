@@ -57,9 +57,12 @@ priv fn qv2_member_def(mut owner: blood.store_v2.Session, name: blood_core.DefNa
 
 /// A public `@export` function's C symbol; `@c_fn(..., signal_safe: true)` callbacks stay hidden
 /// symbols rooted only by `blood.query.close_c_symbol_roots`.
-priv fn qv2_export_name(def: blood.Def, os_bit: u8 = 255) -> Option<str> {
+priv fn qv2_export_name(def: blood.Def, os_bit: u8 = 255, include_kernels: bool = false) -> Option<str> {
     let .Fn { func } = def.kind else { return .None }
-    if func.signal_safe || (func.target_mask & os_bit) == 0 { .None } else { func.export_name }
+    if func.signal_safe || (func.target_mask & os_bit) == 0 { return .None }
+    if func.export_name is .Some(name) { return .Some(name.clone()) }
+    if include_kernels && func.kernel is .Some(kern) { return .Some(kern.sym.clone()) }
+    .None
 }
 
 fn qv2_target_decl_key(d: V2Decl) -> str { "${d.name.pkg}:${d.name.ns}:${d.name.label}" }
@@ -139,7 +142,7 @@ struct LibraryScope {
     consts: Vec<blood_core.DefId> = []
 }
 
-priv fn qv2_scope_exports_for(mut owner: blood.store_v2.Session, decls: Vec<V2Decl>, pkg: Option<str>, target: str, os_bit: u8) -> LibraryScope needs { std.sys.Fs } fails { HostRefusal } {
+priv fn qv2_scope_exports_for(mut owner: blood.store_v2.Session, decls: Vec<V2Decl>, pkg: Option<str>, target: str, os_bit: u8, include_kernels: bool = false) -> LibraryScope needs { std.sys.Fs } fails { HostRefusal } {
     let canon = match pkg { .Some(name) => name.clone(), .None => target.clone() }
     let scope = LibraryScope { package: pkg is .Some(_), found: pkg is .Some(_), canonical_name: canon }
     let keyed = Map.new<str, (blood_core.DefId, str)>()
@@ -154,7 +157,7 @@ priv fn qv2_scope_exports_for(mut owner: blood.store_v2.Session, decls: Vec<V2De
         if d.is_test || blood.emit.cdylib_is_test_file(d.path) { continue }
         let id = qv2_id(mut owner, d.name)?
         if qv2_member_def(mut owner, d.name, id) is .Some(def) {
-            if qv2_export_name(def, os_bit) is .Some(_) { keyed.insert(qv2_target_decl_key(d), (id, d.path.clone())) }
+            if qv2_export_name(def, os_bit, include_kernels) is .Some(_) { keyed.insert(qv2_target_decl_key(d), (id, d.path.clone())) }
             else if def.kind is .Const { export_name: .Some(_), .. } { const_keyed.insert(qv2_target_decl_key(d), id) }
         }
     }
@@ -173,21 +176,21 @@ priv fn qv2_scope_exports_for(mut owner: blood.store_v2.Session, decls: Vec<V2De
     scope
 }
 
-priv fn qv2_scope_exports(mut owner: blood.store_v2.Session, decls: Vec<V2Decl>, program: blood.drive_core.PkgProgram, target: str, os_bit: u8) -> LibraryScope needs { std.sys.Fs } fails { HostRefusal } {
-    let verbatim = qv2_scope_exports_for(mut owner, decls, qv2_target_package(program, target), target, os_bit)?
+priv fn qv2_scope_exports(mut owner: blood.store_v2.Session, decls: Vec<V2Decl>, program: blood.drive_core.PkgProgram, target: str, os_bit: u8, include_kernels: bool = false) -> LibraryScope needs { std.sys.Fs } fails { HostRefusal } {
+    let verbatim = qv2_scope_exports_for(mut owner, decls, qv2_target_package(program, target), target, os_bit, include_kernels)?
     if verbatim.found { return verbatim }
     let norm = normalize_raw_ident_path(target)
     if norm == target { return verbatim }
-    qv2_scope_exports_for(mut owner, decls, qv2_target_package_by_name(program, norm), norm, os_bit)?
+    qv2_scope_exports_for(mut owner, decls, qv2_target_package_by_name(program, norm), norm, os_bit, include_kernels)?
 }
 
-priv fn qv2_library_exact_scope(mut owner: blood.store_v2.Session, decls: Vec<V2Decl>, program: blood.drive_core.PkgProgram, i: u64, lookup: str, raw_target: str, emit_ir: bool, triple: str, os_bit: u8) -> LibraryScope needs { std.sys.Fs } fails { HostRefusal } {
+priv fn qv2_library_exact_scope(mut owner: blood.store_v2.Session, decls: Vec<V2Decl>, program: blood.drive_core.PkgProgram, i: u64, lookup: str, raw_target: str, emit_ir: bool, triple: str, os_bit: u8, include_kernels: bool = false) -> LibraryScope needs { std.sys.Fs } fails { HostRefusal } {
     if !emit_ir {
         for parent in cdylib_parent_scopes(lookup) {
             if qv2_target_package(program, parent) is .None && qv2_exact(decls, parent) is .Some {
                 continue
             }
-            let scope = qv2_scope_exports(mut owner, decls, program, parent, os_bit)?
+            let scope = qv2_scope_exports(mut owner, decls, program, parent, os_bit, include_kernels)?
             if scope.exports.len() != 0 { return scope }
         }
     }
@@ -203,7 +206,7 @@ priv fn qv2_library_exact_scope(mut owner: blood.store_v2.Session, decls: Vec<V2
         blood.Unsupported => fail HostRefusal { text: "unsupported form for `$raw_target`" }
     }
     // A signal-safe callback is a `hidden` symbol, never a library's public entry.
-    let exported = qv2_export_name(def, os_bit) is .Some
+    let exported = qv2_export_name(def, os_bit, include_kernels) is .Some
     if def.kind is .Fn { func } {
         if (func.target_mask & os_bit) == 0 {
             fail HostRefusal { text: "`$raw_target` has no C entry on $triple" }
@@ -237,11 +240,12 @@ priv fn qv2_finish_library_scope(move scope: LibraryScope, target: str) -> Libra
 fn qv2_library_exports(mut owner: blood.store_v2.Session, decls: Vec<V2Decl>, program: blood.drive_core.PkgProgram, target: str, emit_ir: bool, triple: str) -> LibraryScope needs { std.sys.Fs } fails { HostRefusal } {
     let llvm = compiler.target_from_triple(triple) ?? fail HostRefusal { text: "invalid target: $triple" }
     let os_bit = blood.target_os_bit(compiler.target_os_tag(llvm))
+    let include_kernels = compiler.target_is_amdgcn(llvm) || compiler.target_is_spirv(llvm)
     // Complete verbatim resolution (package/member dir, exact def, namespace) before normalized
     // fallback so a normalized symbol can never shadow a verbatim member directory or quoted def.
     let verbatim_pkg = qv2_target_package(program, target)
     if qv2_library_exports_in(
-        mut owner, decls, program, verbatim_pkg, target, target, emit_ir, triple, os_bit,
+        mut owner, decls, program, verbatim_pkg, target, target, emit_ir, triple, os_bit, include_kernels,
     )? is .Some(scope) {
         return scope
     }
@@ -249,7 +253,7 @@ fn qv2_library_exports(mut owner: blood.store_v2.Session, decls: Vec<V2Decl>, pr
     if norm != target {
         let norm_pkg = qv2_target_package_by_name(program, norm)
         if qv2_library_exports_in(
-            mut owner, decls, program, norm_pkg, norm, target, emit_ir, triple, os_bit,
+            mut owner, decls, program, norm_pkg, norm, target, emit_ir, triple, os_bit, include_kernels,
         )? is .Some(scope) {
             return scope
         }
@@ -269,17 +273,18 @@ priv fn qv2_library_exports_in(
     emit_ir: bool,
     triple: str,
     os_bit: u8,
+    include_kernels: bool = false,
 ) -> Option<LibraryScope> needs { std.sys.Fs } fails { HostRefusal } {
     if pkg is .Some {
-        let scope = qv2_scope_exports_for(mut owner, decls, pkg, lookup, os_bit)?
+        let scope = qv2_scope_exports_for(mut owner, decls, pkg, lookup, os_bit, include_kernels)?
         return .Some(qv2_finish_library_scope(move scope, raw_target)?)
     }
     if qv2_exact_verbatim(decls, lookup) is .Some(i) {
         return .Some(qv2_library_exact_scope(
-            mut owner, decls, program, i, lookup, raw_target, emit_ir, triple, os_bit,
+            mut owner, decls, program, i, lookup, raw_target, emit_ir, triple, os_bit, include_kernels,
         )?)
     }
-    let scope = qv2_scope_exports_for(mut owner, decls, .None, lookup, os_bit)?
+    let scope = qv2_scope_exports_for(mut owner, decls, .None, lookup, os_bit, include_kernels)?
     if scope.found { return .Some(qv2_finish_library_scope(move scope, raw_target)?) }
     .None
 }
@@ -393,6 +398,25 @@ pub fn qv2_build_shape(mut owner: blood.store_v2.Session, decls: Vec<V2Decl>, pr
         shape.exports = move scope.exports
         shape.anchor_path = move scope.anchor_path
         return shape
+    }
+    let direct_gpu_entry = qv2_exact(decls, entry)
+    if !emit_ir && direct_gpu_entry is .Some(i) {
+        let triple = qv2_target_triple(cmd)
+        let is_direct_gpu = compiler.target_from_triple(triple) is .Some(t) && (compiler.target_is_amdgcn(t) || compiler.target_is_spirv(t))
+        if is_direct_gpu {
+            let path = decls[i].path.clone()
+            let kernel_pkgs = qv2_collect_gpu_kernel_pkgs(mut owner, decls, program, [path])?
+            let exports: Vec<blood_core.DefId> = []
+            for pkg in kernel_pkgs {
+                for kern in pkg.kernels { exports.push(kern.id) }
+            }
+            if exports.len() != 0u64 {
+                shape.kind = .CDylib
+                shape.exports = move exports
+                shape.anchor_path = Option.Some(decls[i].path.clone())
+                return shape
+            }
+        }
     }
     if blood.drive_core.link_is_library(kind) {
         let scope = qv2_library_exports(mut owner, decls, program, entry, emit_ir, qv2_target_triple(cmd))?
