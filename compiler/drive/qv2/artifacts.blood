@@ -1918,7 +1918,7 @@ priv fn spirv_opt_ir(ir_dir: str, triple: str) -> Result<str, str> needs { std.o
     let sroa_ll = std.path.join(ir_dir, "spirv-sroa.ll")
     let sroa_argv: Vec<str> = [
         "opt", "-S",
-        "-passes=function(sroa),function(slp-vectorizer)",
+        "-passes=function(sroa)",
         inl_ll, "-o", sroa_ll.clone(),
     ]
     match spirv_run(move sroa_argv, "opt") {
