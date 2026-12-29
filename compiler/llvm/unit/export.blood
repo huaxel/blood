@@ -661,6 +661,10 @@ pub fn emit_amdgpu_kernel_wrapper(m: BirModule, f: BirFunction, abi: FnAbi, fn_s
     let sig_text = std.text.join(sig, ", ")
     let args_text = std.text.join(args, ", ")
     let out: str = "define amdgpu_kernel void @${c_name}(${sig_text}) #0 {\nentry:\n"
+    out.push("  %trap_lane = call i32 @llvm.amdgcn.workitem.id.x()\n")
+    out.push("  %trap_lane64 = zext i32 %trap_lane to i64\n")
+    out.push("  %trap_slot = getelementptr [1024 x ptr addrspace(1)], ptr addrspace(3) @__blood_gpu_trap_slots, i64 0, i64 %trap_lane64\n")
+    out.push("  store ptr addrspace(1) null, ptr addrspace(3) %trap_slot, align 8\n")
     for line in prep { out.push(line) }
     out.push("  %ret = call fastcc i8 ${fn_sym}(${args_text})\n  ret void\n}\n")
     out

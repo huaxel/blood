@@ -2201,7 +2201,7 @@ pub fn exp2_f32(a: f32) -> f32 { provide { GpuDev } { GpuDev.exp2_f32(a) } }
 /// Choose where a failed device bounds or integer-overflow check records failure: store 1u32
 /// at element index `idx` of buffer binding `base` (the same `u64` binding as `ld_*`), then
 /// return from the work-item. Call once at kernel entry; without it the trap returns without
-/// writing.
+/// writing. Trap state is per work-item.
 pub fn set_trap_flag(base: u64, idx: u64) { provide { GpuDev } { GpuDev.set_trap_flag(base, idx) } }
 
 /// Sum `v` over every lane of this wave/subgroup.
@@ -2234,9 +2234,11 @@ pub fn wave_all(pred: bool) -> bool { provide { GpuDev } { GpuDev.wave_all(pred)
 }
 
 /// Permute the bytes of `v` with the AMDGCN `v_perm_b32` control words `a` and `b`.
+/// AMDGCN only; SPIR-V builds trap if called.
 pub fn wave_perm_u32(v: u32, a: u32, b: u32) -> u32 { provide { GpuDev } { GpuDev.wave_perm_u32(v, a, b) } }
 
-/// Exchange `v` with the partner lane in the other 16-lane half-wave (AMDGCN `v_permlanex16`).
+/// Exchange `v` with the partner lane in the other 16-lane half-wave (AMDGCN `v_permlanex16`;
+/// SPIR-V lowers this to a subgroup shuffle with lane xor 16).
 pub fn wave_permlanex16_u32(v: u32) -> u32 { provide { GpuDev } { GpuDev.wave_permlanex16_u32(v) } }
 
 /// 16x16x16 f16 matrix multiply-accumulate: `a` and `b` are 16-lane f16 fragments, `c` is the

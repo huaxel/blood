@@ -745,6 +745,10 @@ priv fn finish_fn_unit_in(input: UnitInput, m: BirModule, mut e: Emit, mut parts
             }
         }
     }
+    if target_is_amdgcn(target) && input.function.kernel is Option.Some(_) {
+        rows.push(decl_row("@llvm.amdgcn.workitem.id.x", "declare i32 @llvm.amdgcn.workitem.id.x()"))
+        rows.push(external_global_row("@__blood_gpu_trap_slots", "@__blood_gpu_trap_slots = external addrspace(3) global [1024 x ptr addrspace(1)], align 8"))
+    }
     let rt_decl_end = rows.len()
     check_reachable_struct_layouts(m, mut e.memo.abi, parts.refs.tys, parts.refs.enums, .AllChecked)?
     let has_c_decl_op = for oi in 0..parts.ops.len() {
