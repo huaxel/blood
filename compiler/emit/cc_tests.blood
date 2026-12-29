@@ -202,6 +202,17 @@ test "emit_cc_flags_for_cpu: Release asks -flto=thin only when the linker can re
     assert cc_flags_eq(mac_test, emit_cc_flags_for_cpu(blood.drive_core.EmitPurpose.Dev, "arm64-apple-darwin", "", blood.drive_core.LtoMode.Thin))
 }
 
+test "emit_cc_flags_for_cpu: AMDGCN Dev/Test carry ThinLTO bitcode while host Dev/Test stay native" {
+    for p in [blood.drive_core.EmitPurpose.Dev, blood.drive_core.EmitPurpose.Test] {
+        let flags = emit_cc_flags_for_cpu(p, "amdgcn-amd-amdhsa", "gfx1151", blood.drive_core.LtoMode.Thin)
+        assert flags.contains("-O0") && flags.contains("-flto=thin") && flags.contains("-mcpu=gfx1151")
+        let off = emit_cc_flags_for_cpu(p, "amdgcn-amd-amdhsa", "gfx1151", blood.drive_core.LtoMode.Off)
+        assert !off.contains("-flto=thin")
+    }
+    let host = emit_cc_flags_for_cpu(blood.drive_core.EmitPurpose.Dev, "x86_64-unknown-linux-gnu", "", blood.drive_core.LtoMode.Thin)
+    assert !host.contains("-flto=thin")
+}
+
 /// `LtoMode.Full` asks clang for one merged module's bitcode in place of ThinLTO summaries on
 /// Release compiles (native and WebAssembly) while honoring explicit `LtoMode.Off`, and Dev/Test
 /// stay native `-O0` objects.

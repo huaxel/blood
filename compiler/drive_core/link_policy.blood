@@ -264,16 +264,18 @@ pub fn lto_default_eligible(target: Target) -> bool {
     }
 }
 
-/// The LTO mode for a build of `purpose` and `kind` for `target`: an explicit `opt_in`
-/// (`BLOOD_LTO`, including `off`/`none`/`0`) or on `opt_out` (`BLOOD_NO_LTO=1`) always wins;
-/// otherwise a Release `--cdylib` on an eligible target defaults to `Thin` and every other build
-/// stays `Off`. The compile flags and the link flags read this one answer, so a build can never
-/// mix bitcode with a linker told not to read it.
+/// The LTO mode for a build of `purpose` and `kind` for `target`: AMDGCN always uses `Thin`
+/// because LLVM's AMDGPU backend cannot lower local-memory globals in non-kernel functions, so
+/// the shared-memory and trap helpers must inline into kernels; otherwise an explicit `opt_in`
+/// (`BLOOD_LTO`, including `off`/`none`/`0`) or on `opt_out` (`BLOOD_NO_LTO=1`) wins, a Release
+/// `--cdylib` on an eligible target defaults to `Thin`, and every other build stays `Off`. The
+/// compile flags and the link flags read this one answer, so a build can never mix bitcode with a
+/// linker told not to read it.
 pub fn lto_mode_for(opt_in: str, opt_out: str, purpose: EmitPurpose, kind: LinkKind, target: Target) -> LtoMode {
+    if target.is_amdgcn() { return LtoMode.Thin }
     if env_switch_on(opt_out) { return LtoMode.Off }
     if std.text.trim(opt_in) != "" { return lto_mode_from(opt_in, opt_out) }
     if purpose is EmitPurpose.Release && kind is LinkKind.CDylib && lto_default_eligible(target) { return LtoMode.Thin }
-    if purpose is EmitPurpose.Release && target.is_amdgcn() { return LtoMode.Thin }
     LtoMode.Off
 }
 
@@ -616,14 +618,15 @@ pub fn link_thinlto_cache_dir(plan: LinkPlan, lld: LinkLld, knobs: LinkKnobs) ->
     .Some(dir.clone())
 }
 
-/// The LTO switch a Release native link needs for `mode`: `-flto=thin` or `-flto=full` for the
-/// Clang driver, and `None` when `mode` is `Off`, for Dev/Test (native objects, so the inner
-/// loop stays a plain `ld` link), WebAssembly (its `wasm-ld` argv carries `--lto-O3` itself)
-/// and an ELF link with no `ld.lld` (GNU `ld` cannot read bitcode). Apple's `ld64` and Windows'
-/// `lld-link` read both ThinLTO and full-LTO bitcode through the Clang driver; a non-Clang
-/// driver never gets here with `mode` on (`link_knobs_for_driver`).
+/// The LTO switch a native link needs for `mode`: `-flto=thin` or `-flto=full` for the Clang
+/// driver, and `None` when `mode` is `Off`, for non-AMDGCN Dev/Test (native objects, so the inner
+/// loop stays a plain `ld` link), WebAssembly (its `wasm-ld` argv carries `--lto-O3` itself) and
+/// an ELF link with no `ld.lld` (GNU `ld` cannot read bitcode). AMDGCN keeps ThinLTO on Dev/Test
+/// so its local-memory helpers inline into kernels. Apple's `ld64` and Windows' `lld-link` read
+/// both ThinLTO and full-LTO bitcode through the Clang driver; a non-Clang driver never gets
+/// here with `mode` on (`link_knobs_for_driver`).
 pub fn link_lto_flag(target: Target, purpose: EmitPurpose, lld: LinkLld, mode: LtoMode) -> Option<str> {
-    if !(purpose is EmitPurpose.Release) { return Option<str>.None }
+    if !(purpose is EmitPurpose.Release) && !target.is_amdgcn() { return Option<str>.None }
     match target.obj_format() {
         compiler.ObjFormat.Wasm => Option<str>.None
         compiler.ObjFormat.MachO | compiler.ObjFormat.Coff => lto_clang_flag(mode)
@@ -1095,9 +1098,11 @@ priv fn push_staticlib_lto_target_args(mut argv: Vec<str>, lto_cpu: str, lto_fea
 /// `--lto-O<n>` under `-fuse-ld=lld`); `libLTO.dylib` already defaults `ThinLTOCodeGenerator`
 /// to `OptLevel = 3`, so we keep driver `-O<n>` rather than forcing `-Xlinker -O<n>`.
 /// `None` defaults to `OptLevel.O3` to match Release compilation; `Os` and `Oz` map to `2` via
-/// [[opt_level_lld_digit]].
-priv fn link_lto_opt_args(target: Target, opt: Option<OptLevel>) -> Vec<str> {
-    let digit = opt_level_lld_digit(opt ?? OptLevel.O3)
+/// [[opt_level_lld_digit]]. AMDGCN Dev/Test keeps the `-O0` compile level but runs the LTO backend
+/// at `O3` so its local-memory helpers inline into kernels.
+priv fn link_lto_opt_args(target: Target, purpose: EmitPurpose, opt: Option<OptLevel>) -> Vec<str> {
+    let effective = if target.is_amdgcn() && !(purpose is EmitPurpose.Release) { Option<OptLevel>.Some(OptLevel.O3) } else { opt }
+    let digit = opt_level_lld_digit(effective ?? OptLevel.O3)
     match target.obj_format() {
         .Elf | .MachO => ["-O$digit"]
         .Coff => ["-Xlinker", "/opt:lldlto=$digit"]
@@ -1117,7 +1122,7 @@ pub fn link_lto_args_for(plan: LinkPlan, lld: LinkLld, mode: LtoMode) -> Vec<str
     let target = plan.target
     let Option.Some(flag) = link_lto_flag(target, plan.purpose, lld, mode) else { return [] }
     let out: Vec<str> = [flag]
-    for a in link_lto_opt_args(target, plan.knobs.opt) { out.push(a.clone()) }
+    for a in link_lto_opt_args(target, plan.purpose, plan.knobs.opt) { out.push(a.clone()) }
     if mode is LtoMode.Thin {
         let has_cache = if plan.thinlto_cache_dir is Option.Some(dir) && dir != "" {
             for a in link_lto_cache_args(target, dir) { out.push(a.clone()) }

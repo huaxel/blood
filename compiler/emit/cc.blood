@@ -676,7 +676,8 @@ priv fn link_package_with_host(
 pub fn link_plan_for(plan: blood.drive_core.LinkPlan, cc: CcIdentity, objs_dir: str, emit_relocs: bool) -> blood.drive_core.LinkPlan {
     let tcc = cc_identity_for_target(cc, plan.target)
     let knobs = blood.drive_core.link_knobs_of_flags(tcc.flags, emit_relocs)
-    let (thinlto_cache_dir, wasm_lto_features, lto_cpu, lto_features) = if plan.purpose is blood.drive_core.EmitPurpose.Release {
+    let lto_targets_cpu = plan.purpose is blood.drive_core.EmitPurpose.Release || plan.target.is_amdgcn()
+    let (thinlto_cache_dir, wasm_lto_features, lto_cpu, lto_features) = if lto_targets_cpu {
         // The ThinLTO backend's cache is keyed by the compiler identity that made the bitcode, so a
         // later build with another CPU flag set (`BLOOD_CPU`, `-march=x86-64-v3` vs `native`) can
         // never read an optimized object another target produced. Wasm keeps its own dir and

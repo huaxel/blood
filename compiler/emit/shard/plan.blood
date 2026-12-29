@@ -1032,9 +1032,18 @@ priv fn emit_specialize_owned_with_roots(mut prog: blood.query.ClosedBundle, can
     (touched, orig_n)
 }
 
-/// The effective LTO mode for a Release build (`.Off` for non-Release builds).
+/// The effective LTO mode for a Release build, plus AMDGCN Dev/Test builds whose local-memory
+/// helpers must inline into kernels (`.Off` for every other non-Release build).
 priv fn emit_release_lto_mode(purpose: blood.drive_core.EmitPurpose, cc: CcIdentity) -> blood.drive_core.LtoMode {
-    if purpose is .Release { blood.drive_core.link_knobs_of_flags(cc.flags, false).lto } else { .Off }
+    let lto = blood.drive_core.link_knobs_of_flags(cc.flags, false).lto
+    if lto is .Off { return .Off }
+    if purpose is .Release { return lto }
+    let amdgcn = match compiler.target_from_triple(cc.target) {
+        Option.Some(t) => compiler.target_is_amdgcn(t)
+        Option.None => false
+    }
+    if amdgcn { return lto }
+    .Off
 }
 
 /// Whether a build with `purpose` and `cc` runs Release LTO (Thin or Full).

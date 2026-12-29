@@ -1527,6 +1527,18 @@ test "drive test_runner: link_lto_target_args drops literal native cpu across EL
     assert win_masked[0] == "-Wl,/mllvm:-mcpu=sapphirerapids" && win_masked[1] == "-Xlinker" && win_masked[2] == "/mllvm:-mattr=+avx2,-amx-tile"
 }
 
+test "AMDGCN Dev/Test links keep ThinLTO at O3 so local-memory helpers inline" {
+    for purpose in [EmitPurpose.Dev, EmitPurpose.Test] {
+        assert lto_mode_for("", "1", purpose, LinkKind.Executable, AMDGCN_AMDHSA) is LtoMode.Thin
+        assert lto_mode_for("full", "", purpose, LinkKind.Executable, AMDGCN_AMDHSA) is LtoMode.Thin
+        assert link_lto_flag(AMDGCN_AMDHSA, purpose, LinkLld.Lld, LtoMode.Thin) is Option.Some("-flto=thin")
+        let plan = LinkPlan { objects: ["/o/a.o"], out_path: "out/k.hsaco", purpose: purpose, target: AMDGCN_AMDHSA, lto_cpu: "gfx1151" }
+        let args = link_lto_args_for(plan, LinkLld.Lld, LtoMode.Thin)
+        assert args.contains("-flto=thin") && args.contains("-O3") && args.contains("-Wl,-mllvm,-mcpu=gfx1151")
+    }
+    assert lto_mode_for("", "1", EmitPurpose.Release, LinkKind.Executable, LINUX_X64) is LtoMode.Off
+}
+
 test "lto_mode_for_override and pgo_mode_or_env beat env vars and cdylib defaults while None preserves them" {
     provide { std.os.Libc } {
         let names: [str; 4] = ["BLOOD_LTO", "BLOOD_NO_LTO", "BLOOD_PGO_GENERATE", "BLOOD_PGO_USE"]

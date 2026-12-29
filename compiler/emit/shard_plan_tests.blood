@@ -4193,6 +4193,8 @@ test "four-class LTO shard partitioning activates for Release ThinLTO only while
         assert emit_release_lto_mode(purpose, cc_off) is .Off && !emit_is_release_lto(purpose, cc_off)
         assert emit_release_lto_mode(purpose, cc_thin) is .Off && !emit_is_release_lto(purpose, cc_thin)
         assert emit_release_lto_mode(purpose, cc_full) is .Off && !emit_is_release_lto(purpose, cc_full)
+        let amdgcn_thin = CcIdentity { version: "0", target: "amdgcn-amd-amdhsa", flags: ["-flto=thin"] }
+        assert emit_release_lto_mode(purpose, amdgcn_thin) is .Thin && emit_is_release_lto(purpose, amdgcn_thin)
     }
 
     let (prog, refs, cache, hints) = spt_synth_bundle(4, 0, 0, 99, .Program, .Program, false)?
