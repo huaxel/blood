@@ -480,6 +480,36 @@ test "K2 --emit-ir answers Windows cross targets with a manifest, every shard an
     }
 }
 
+test "K2 --emit-ir resolves a direct AMDGCN kernel entry" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = std.os.temp_dir(sse_tmp(), "b2-ir-amdgcn")?
+        defer { std.os.remove_all(dir) ?? () }
+        let root = "$dir/app"
+        tgt_write("$root/package.blood", "Package { name: \"app\", ffi: Ffi {} }\n")?
+        tgt_write("$root/main.blood", "namespace app;\n@kernel(\"k\")\npub fn k(base: u64) {}\n")?
+        let out = "$dir/ir"
+        let cmd = Command.Build {
+            entry: "app.k",
+            out: out.clone(),
+            target: "amdgcn-amd-amdhsa",
+            emit_ir: true,
+            cpu: .Some("gfx1151"),
+        }
+        let run = tgt_run(tgt_inv("$dir/db", cmd), root)?
+        assert run.code == 0u8 && run.text.starts_with("emit-ir: ")
+        let manifest = tgt_read("$out/MANIFEST.txt")?
+        assert manifest.clone().contains("target: amdgcn-amd-amdhsa")
+        let shards = tgt_manifest_shards(manifest)
+        assert shards.len() >= 1u64
+        let found = false
+        for shard in shards {
+            let ir = tgt_read("$out/$shard")?
+            if ir.clone().contains("define amdgpu_kernel void @k(ptr addrspace(1)") { found = true }
+        }
+        assert found
+    }
+}
+
 test "K2 --dev --emit-ir prints the seed JSON and ignores link-only flags" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
         let dir = std.os.temp_dir(sse_tmp(), "b2-ir-json")?
