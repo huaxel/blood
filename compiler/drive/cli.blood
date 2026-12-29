@@ -1005,5 +1005,30 @@ pub fn main() -> u8 {
         }
         return 2u8
     }
-
-[Showing lines 1-1013 of 1041 (50.0KB limit). Use offset=1014 to continue.]
+    let install_mode: blood.drive_core.ToolchainInstallMode = if scan_disables_toolchain_install(fast_args) {
+        .Deny
+    } else {
+        provide { std.sys.SystemEnv, std.sys.SystemStdio } {
+            if !is_agent_env() && !is_ci_env() && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) {
+                .Interactive
+            } else {
+                .NonInteractive
+            }
+        }
+    }
+    if provide { std.os.Libc } { blood.drive_core.toolchain_maybe_dispatch(fast_args, install_mode) } is .Some(code) {
+        return code
+    }
+    let disk = blood.drive_core.system_disk()
+    provide { std.sys.SystemEnv, std.os.Libc } {
+        let (default_db, db_from_env) = cli_default_db()
+        let args = std.os.args()
+        let out = drive_route_with_db_origin(mut disk, args, default_db, Option<blood.emit.BinaryIdentity>.None, cli_default_format(), db_from_env)
+        let streams = provide { std.sys.SystemEnv, std.sys.SystemStdio } {
+            resolve_output_color_streams(out)
+        }
+        let text = format_terminal_output(out, streams)
+        let _ = if out.to_stdout { try std.os.print(text) } else { try std.os.eprint(text) }
+        out.rendered.code
+    }
+}

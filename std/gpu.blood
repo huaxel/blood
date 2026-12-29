@@ -1931,14 +1931,6 @@ pub fn tid() -> i32 { provide { GpuDev } { GpuDev.tid() } }
 /// The workgroup's x size.
 pub fn ntid() -> i32 { provide { GpuDev } { GpuDev.ntid() } }
 
-/// This workgroup's x index in the grid.
-
-/// This workgroup's y index in the grid.
-
-/// This workgroup's z index in the grid.
-
-/// Workgroup barrier: shared-memory writes before it are visible after it.
-
 /// Declare the workgroup launch bounds for the enclosing kernel: `max_threads` threads per
 /// workgroup and at least `min_blocks` resident blocks.
 pub fn launch_bounds(max_threads: i32, min_blocks: i32) {
@@ -2190,8 +2182,6 @@ pub fn fdiv_f32(a: f32, b: f32) -> f32 { provide { GpuDev } { GpuDev.fdiv_f32(a,
 
 /// IEEE-754 single-precision square root.
 pub fn sqrt_f32(a: f32) -> f32 { provide { GpuDev } { GpuDev.sqrt_f32(a) } }
-
-/// IEEE-754 single-precision reciprocal square root.
 
 /// Single-precision `2^a` (hardware `exp2`; Vulkan allows 2 ulp).
 pub fn exp2_f32(a: f32) -> f32 { provide { GpuDev } { GpuDev.exp2_f32(a) } }

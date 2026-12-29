@@ -779,5 +779,212 @@ pub fn prove_apply_profdata(mut defs: Vec<ProveDef>, pd: ProfileProfdata, limit:
         Option.Some(lim) => if lim < ord.len() { lim } else { ord.len() }
         Option.None => ord.len()
     }
+    let ranked: Vec<ProveSite> = [checked_sites[ord[i]].clone() for i in 0u64..cap]
+    (matched, total, ranked)
+}
 
-[Showing lines 1-787 of 997 (50.0KB limit). Use offset=788 to continue.]
+priv fn prove_push_loc(mut text: str, site: ProveSite) {
+    text.push(site.file)
+    if site.located {
+        text.push(":"); text.push_u64(site.line); text.push(":"); text.push_u64(site.col)
+    }
+}
+
+/// Renders a `ProveReport` as JSON (`schema_version: 1`) or text, honoring ranked `--profdata`
+/// output and optional explicit `--limit` truncation.
+pub fn render_prove_report(rep: ProveReport, total_defs: u64, limit: Option<u64>, fmt: blood.diag.RenderFormat) -> blood.diag.Rendered {
+    if !rep.ok {
+        if fmt is blood.diag.RenderFormat.Json { return blood.diag.Rendered.json(rep, 1u8) }
+        return blood.diag.Rendered { text: "prove: ${rep.cold} of $total_defs definitions have no checked function body to prove\n", code: 1u8 }
+    }
+    if fmt is blood.diag.RenderFormat.Json { return blood.diag.Rendered.json(rep, 0u8) }
+    let hdr = if rep.targets.len() > 0u64 { std.text.join(rep.targets, " ") } else { rep.entry.clone() }
+    let text = "prove $hdr\n"
+    if rep.profdata_source is Option.Some(src) {
+        let matched = rep.profdata_matched ?? 0u64
+        let total = rep.profdata_total ?? 0u64
+        text.push("weighted by $src (matched $matched/$total checked functions; max block count, function-level)\n")
+        text.push(PROFILE_PROFDATA_WARNING); text.push("\n")
+        if rep.ranked_checked.len() == 0u64 {
+            text.push("\nno checked sites\n")
+        } else {
+            let saw_matched = false
+            let saw_unmatched = false
+            for site in rep.ranked_checked.view_of() {
+                if site.hot_count is Option.Some(c) {
+                    if !saw_matched { text.push("\n"); saw_matched = true }
+                    let tag = if site.looped { "[LOOP] CHECKED" } else { "CHECKED" }
+                    let hot_s = if c >= 1000u64 { "hot=${prof_fmt_count(c)} [$c]" } else { "hot=$c" }
+                    text.push("$tag  $hot_s  ${site.fn_name}  ${site.what}  ")
+                    prove_push_loc(mut text, site)
+                    text.push("\n")
+                } else {
+                    if !saw_unmatched {
+                        text.push("\nunmatched (no profdata match):\n")
+                        saw_unmatched = true
+                    }
+                    let tag = if site.looped { "[LOOP] CHECKED" } else { "CHECKED" }
+                    text.push("$tag  hot=unmatched (0)  ${site.fn_name}  ${site.what}  ")
+                    prove_push_loc(mut text, site)
+                    text.push("\n")
+                }
+            }
+            if rep.checked > rep.ranked_checked.len() {
+                let more = rep.checked - rep.ranked_checked.len()
+                text.push("... (+$more more checked sites; omit --limit for all)\n")
+            }
+        }
+    } else {
+        let shown_checked = 0u64
+        let omitted_checked = 0u64
+        for d in rep.defs.view_of() {
+            if d.sites.len() == 0u64 { continue }
+            let header_written = false
+            for site in d.sites.view_of() {
+                if !site.proved {
+                    if limit is Option.Some(lim) && shown_checked >= lim {
+                        omitted_checked += 1u64
+                        continue
+                    }
+                    shown_checked += 1u64
+                }
+                if !header_written {
+                    text.push("\ndef ${d.name} (${d.file})\n")
+                    header_written = true
+                }
+                let tag: str = if site.looped {
+                    if site.proved { "[LOOP] PROVED" } else { "[LOOP] CHECKED" }
+                } else if site.proved { "PROVED" } else { "CHECKED" }
+                text.push(tag); text.push("  "); text.push(site.what); text.push("  ")
+                prove_push_loc(mut text, site)
+                text.push("\n")
+            }
+        }
+        if omitted_checked > 0u64 {
+            text.push("... (+$omitted_checked more checked sites; omit --limit for all)\n")
+        }
+    }
+    let loops = rep.loop_proved + rep.loop_checked
+    let pct = if loops > 0u64 { rep.loop_proved.to_f64() * 100.0 / loops.to_f64() } else { 0.0 }
+    text.push("\n${rep.proved} proved, ${rep.checked} checked (${prof_fmt_f64(pct, 1u8)}% loop-proved)\n")
+    if rep.skipped_fns > 0u64 {
+        let noun = if rep.skipped_fns == 1u64 { "function" } else { "functions" }
+        text.push("skipped ${rep.skipped_fns} non-closed $noun (generic, intrinsic, forwarded-failure, or requiring unprovided services); they are not in these counts\n")
+    }
+    if rep.cold > 0u64 {
+        text.push("no checked function body for ${rep.cold} of $total_defs definitions; they are not in these counts\n")
+    }
+    blood.diag.Rendered { text, code: 0u8 }
+}
+
+/// The `--prove` label and proof state of an integer binary op: a checked form traps, its proved form cannot.
+priv fn prove_binary_site(op: compiler.BirBinOp) -> Option<(str, bool)> {
+    match op {
+        compiler.BirBinOp.IntAddChecked => Option.Some(("int_add", false)),
+        compiler.BirBinOp.IntSubChecked => Option.Some(("int_sub", false)),
+        compiler.BirBinOp.IntMulChecked => Option.Some(("int_mul", false)),
+        compiler.BirBinOp.IntDivChecked => Option.Some(("int_div", false)),
+        compiler.BirBinOp.IntRemChecked => Option.Some(("int_rem", false)),
+        compiler.BirBinOp.ShlChecked => Option.Some(("shl", false)),
+        compiler.BirBinOp.ShrChecked => Option.Some(("shr", false)),
+        compiler.BirBinOp.IntAddNoWrap => Option.Some(("int_add", true)),
+        compiler.BirBinOp.IntSubNoWrap => Option.Some(("int_sub", true)),
+        compiler.BirBinOp.IntMulNoWrap => Option.Some(("int_mul", true)),
+        compiler.BirBinOp.IntDivNonZero => Option.Some(("int_div", true)),
+        compiler.BirBinOp.IntRemNonZero => Option.Some(("int_rem", true)),
+        compiler.BirBinOp.ShlInRange => Option.Some(("shl", true)),
+        compiler.BirBinOp.ShrInRange => Option.Some(("shr", true)),
+        _ => Option.None,
+    }
+}
+
+/// The `--prove` label of a memory-shaped lane op (`simd_load`/`simd_store`), or `None` for the rest.
+priv fn prove_lane_site(kind: compiler.LaneOpKind) -> Option<str> {
+    match kind {
+        compiler.LaneOpKind.Load | compiler.LaneOpKind.LoadSlice => Option.Some("simd_load"),
+        compiler.LaneOpKind.Store | compiler.LaneOpKind.StoreSlice => Option.Some("simd_store"),
+        _ => Option.None,
+    }
+}
+
+priv fn prove_bounds_proved(b: compiler.Bounds) -> bool {
+    match b { compiler.Bounds.Checked => false, compiler.Bounds.Proved | compiler.Bounds.IndexMax => true }
+}
+
+/// `site` resolved to `file:line:col` from the definition's sourcemap, or its file and `located: false`.
+priv fn prove_site_loc(file: str, site: Option<u32>, ctx: Option<blood.diag.StoreSpanContext>) -> (str, u64, u64, bool) {
+    match site {
+        Option.Some(id) => match ctx {
+            Option.Some(c) => match blood.diag.resolve_store_site(c, blood.Site.Expr { id }) {
+                Option.Some(r) => (r.span.path.clone(), r.loc.line, r.loc.col, true),
+                Option.None => (file.clone(), 0u64, 0u64, false),
+            },
+            Option.None => (file.clone(), 0u64, 0u64, false),
+        },
+        Option.None => (file.clone(), 0u64, 0u64, false),
+    }
+}
+
+priv fn prove_push(mut out: Vec<ProveSite>, file: str, origin: Option<u32>, what: str, proved: bool, looped: bool, ctx: Option<blood.diag.StoreSpanContext>) {
+    let (path, line, col, located) = prove_site_loc(file, origin, ctx)
+    out.push(ProveSite { file: path, line, col, what: what.clone(), proved, looped, located })
+}
+
+/// Every `Index` projection on `place`, each with the instruction's origin.
+priv fn prove_place_sites(file: str, place: compiler.BirPlace, origin: Option<u32>, looped: bool, ctx: Option<blood.diag.StoreSpanContext>, mut out: Vec<ProveSite>) {
+    for p in place.projections {
+        if p is compiler.BirProj.Index { bounds } {
+            prove_push(mut out, file, origin, "Index", prove_bounds_proved(bounds), looped, ctx)
+        }
+    }
+}
+
+priv fn prove_bounds_op(file: str, place: compiler.BirPlace, origin: Option<u32>, what: str, bounds: compiler.Bounds, looped: bool, ctx: Option<blood.diag.StoreSpanContext>, mut out: Vec<ProveSite>) {
+    prove_place_sites(file, place, origin, looped, ctx, mut out)
+    prove_push(mut out, file, origin, what, prove_bounds_proved(bounds), looped, ctx)
+}
+
+/// Collects bounds and integer-overflow proof sites (`simd_load`, `simd_store`, `LaneGet`,
+/// `Index`, `SliceSub`, `StrSlice`, `StrByte`, `LoadLe`, `StoreLe`, `Buf*` and `Int*`) from one
+/// cached unit. A scalar wrapping `+`, `-` or `*` that `Mode.Infer` turned into `NoWrap` counts as
+/// proved, and one it couldn't isn't a site, so watch the `checked` count, not only the percentage.
+/// Unary `-` and the run-time guard of an unproved `requires` aren't sites either.
+priv fn prove_sites_for(file: str, f: compiler.BirFunction, ctx: Option<blood.diag.StoreSpanContext>, mut out: Vec<ProveSite>) {
+    let in_loop = prof_loop_blocks(f)
+    for bi in 0..f.blocks.len() {
+        let lp = in_loop[bi]
+        for inst in f.blocks[bi].insts {
+            let origin = inst.origin
+            match inst.op {
+                compiler.BirOp.LaneOp { kind, place, bounds, .. } => {
+                    if place is Option.Some(p) { prove_place_sites(file, p, origin, lp, ctx, mut out) }
+                    if prove_lane_site(kind) is Option.Some(what) { prove_push(mut out, file, origin, what, prove_bounds_proved(bounds), lp, ctx) }
+                },
+                compiler.BirOp.Binary { op, .. } => if prove_binary_site(op) is Option.Some((what, proved)) {
+                    prove_push(mut out, file, origin, what, proved, lp, ctx)
+                },
+                compiler.BirOp.SliceSub { bounds, .. } => prove_push(mut out, file, origin, "SliceSub", prove_bounds_proved(bounds), lp, ctx),
+                compiler.BirOp.StrSlice { bounds, .. } => prove_push(mut out, file, origin, "StrSlice", prove_bounds_proved(bounds), lp, ctx),
+                compiler.BirOp.StrByte { bounds, .. } => prove_push(mut out, file, origin, "StrByte", prove_bounds_proved(bounds), lp, ctx),
+                compiler.BirOp.LoadLe { bounds, .. } => prove_push(mut out, file, origin, "LoadLe", prove_bounds_proved(bounds), lp, ctx),
+                compiler.BirOp.BufIntoStr { bounds, .. } => prove_push(mut out, file, origin, "BufIntoStr", prove_bounds_proved(bounds), lp, ctx),
+                compiler.BirOp.LaneGet { bounds, .. } => prove_push(mut out, file, origin, "LaneGet", prove_bounds_proved(bounds), lp, ctx),
+                compiler.BirOp.StoreLe { place, bounds, .. } => prove_bounds_op(file, place, origin, "StoreLe", bounds, lp, ctx, mut out),
+                compiler.BirOp.BufSet { place, bounds, .. } => prove_bounds_op(file, place, origin, "BufSet", bounds, lp, ctx, mut out),
+                compiler.BirOp.BufSlice { place, bounds, .. } => prove_bounds_op(file, place, origin, "BufSlice", bounds, lp, ctx, mut out),
+                compiler.BirOp.BufStrView { place, bounds, .. } => prove_bounds_op(file, place, origin, "BufStrView", bounds, lp, ctx, mut out),
+                compiler.BirOp.BufCopyBytes { place, bounds, .. } => prove_bounds_op(file, place, origin, "BufCopyBytes", bounds, lp, ctx, mut out),
+                compiler.BirOp.BufGrowU8 { place, bounds, .. } => prove_bounds_op(file, place, origin, "BufGrowU8", bounds, lp, ctx, mut out),
+                compiler.BirOp.BufPop { place, bounds, .. } => prove_bounds_op(file, place, origin, "BufPop", bounds, lp, ctx, mut out),
+                compiler.BirOp.BufGet { source, bounds, .. } => {
+                    if source is compiler.BirBufRead.Place { place } { prove_place_sites(file, place, origin, lp, ctx, mut out) }
+                    prove_push(mut out, file, origin, "BufGet", prove_bounds_proved(bounds), lp, ctx)
+                },
+                compiler.BirOp.LoadPlace { place, .. } | compiler.BirOp.StorePlace { place, .. } | compiler.BirOp.CheckBounds { place, .. }
+                | compiler.BirOp.BufDropFrom { place, .. } | compiler.BirOp.BufTruncate { place, .. } | compiler.BirOp.BufPush { place, .. } | compiler.BirOp.BufPushWithinCap { place, .. }
+                | compiler.BirOp.LendPlace { place, .. } | compiler.BirOp.VolatileZero { place, .. } => prove_place_sites(file, place, origin, lp, ctx, mut out),
+                _ => (),
+            }
+        }
+    }
+}
