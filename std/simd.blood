@@ -554,6 +554,8 @@ pub fn std.simd.i16x8.madd(a: simd<i16, 8>, b: simd<i16, 8>) -> simd<i32, 4> = @
 pub fn std.simd.i16x16.splat(x: i16) -> simd<i16, 16> = @intrinsic("simd_splat");
 pub fn std.simd.i16x16.from_array(a: [i16; 16]) -> simd<i16, 16> = @intrinsic("simd_from_array");
 pub fn std.simd.i16x16.to_array(v: simd<i16, 16>) -> [i16; 16] = @intrinsic("simd_to_array");
+/// Reinterpret 16 `i16` lanes as 8 `i32` lanes (zero-cost bitcast).
+pub fn std.simd.i16x16.bitcast_i32x8(v: simd<i16, 16>) -> simd<i32, 8> = @intrinsic("simd_bitcast");
 /// Lane `i`. Traps `bounds_check` unless `i < 16`.
 pub fn std.simd.i16x16.lane(v: simd<i16, 16>, i: u64) -> i16 = @intrinsic("simd_lane");
 /// Unaligned 32-byte little-endian load of 16 `i16` lanes from `bytes[at..at + 32]`.
@@ -665,6 +667,11 @@ pub fn std.simd.i32x4.load_slice(xs: [i32], at: u64) -> simd<i32, 4> = @intrinsi
 /// Element-aligned store of 4 `i32` lanes into `dst[at..at + 4]`.
 pub fn std.simd.i32x4.store_slice(v: simd<i32, 4>, mut dst: [i32], at: u64) = @intrinsic("simd_store_slice");
 
+pub fn std.simd.i32x2.splat(x: i32) -> simd<i32, 2> = @intrinsic("simd_splat");
+pub fn std.simd.i32x2.from_array(a: [i32; 2]) -> simd<i32, 2> = @intrinsic("simd_from_array");
+pub fn std.simd.i32x2.to_array(v: simd<i32, 2>) -> [i32; 2] = @intrinsic("simd_to_array");
+pub fn std.simd.i32x2.lane(v: simd<i32, 2>, i: u64) -> i32 = @intrinsic("simd_lane");
+
 pub fn std.simd.i32x4.splat(x: i32) -> simd<i32, 4> = @intrinsic("simd_splat");
 pub fn std.simd.i32x4.from_array(a: [i32; 4]) -> simd<i32, 4> = @intrinsic("simd_from_array");
 pub fn std.simd.i32x4.to_array(v: simd<i32, 4>) -> [i32; 4] = @intrinsic("simd_to_array");
@@ -694,6 +701,9 @@ pub fn std.simd.i32x4.select(m: simd<bool, 4>, t: simd<i32, 4>, f: simd<i32, 4>)
 pub fn std.simd.i32x8.splat(x: i32) -> simd<i32, 8> = @intrinsic("simd_splat");
 pub fn std.simd.i32x8.from_array(a: [i32; 8]) -> simd<i32, 8> = @intrinsic("simd_from_array");
 pub fn std.simd.i32x8.to_array(v: simd<i32, 8>) -> [i32; 8] = @intrinsic("simd_to_array");
+/// Reinterpret 8 `i32` lanes as 16 `i16` lanes (zero-cost bitcast).
+pub fn std.simd.i32x8.bitcast_i16x16(v: simd<i32, 8>) -> simd<i16, 16> = @intrinsic("simd_bitcast");
+pub fn std.simd.i32x8.bitcast_f16x16(v: simd<i32, 8>) -> simd<f16, 16> = @intrinsic("simd_bitcast");
 /// Lane `i`. Traps `bounds_check` unless `i < 8`.
 pub fn std.simd.i32x8.lane(v: simd<i32, 8>, i: u64) -> i32 = @intrinsic("simd_lane");
 /// Unaligned 32-byte load of 8 `i32` lanes from `bytes[at..at + 32]`.
@@ -1595,6 +1605,32 @@ pub fn std.simd.f16x8.reduce_add(v: simd<f16, 8>) -> f16 = @intrinsic("simd_redu
         xs[4].to_f32(), xs[5].to_f32(), xs[6].to_f32(), xs[7].to_f32(),
     ])
 }
+
+/// A sixteen-lane `f16` vector: the 16-lane fragment a gfx11 WMMA matrix op consumes.
+pub fn std.simd.f16x16.bitcast_i32x8(v: simd<f16, 16>) -> simd<i32, 8> = @intrinsic("simd_bitcast");
+pub fn std.simd.f16x16.from_array(a: [f16; 16]) -> simd<f16, 16> = @intrinsic("simd_from_array");
+pub fn std.simd.f16x16.to_array(v: simd<f16, 16>) -> [f16; 16] = @intrinsic("simd_to_array");
+pub fn std.simd.f16x16.splat(x: f16) -> simd<f16, 16> = @intrinsic("simd_splat");
+/// Lane `i`. Traps `bounds_check` unless `i < 16`.
+pub fn std.simd.f16x16.lane(v: simd<f16, 16>, i: u64) -> f16 = @intrinsic("simd_lane");
+/// Unaligned 32-byte load of 16 `f16` lanes from `bytes[at..at + 32]`.
+pub fn std.simd.f16x16.load(bytes: [u8], at: u64) -> simd<f16, 16> = @intrinsic("simd_load");
+/// Element-aligned load of 16 `f16` lanes from `xs[at..at + 16]`.
+pub fn std.simd.f16x16.load_slice(xs: [f16], at: u64) -> simd<f16, 16> = @intrinsic("simd_load_slice");
+/// Unaligned 32-byte store of 16 `f16` lanes into `dst[at..at + 32]`.
+pub fn std.simd.f16x16.store(v: simd<f16, 16>, mut dst: [u8], at: u64) = @intrinsic("simd_store");
+/// Element-aligned store of 16 `f16` lanes into `dst[at..at + 16]`.
+pub fn std.simd.f16x16.store_slice(v: simd<f16, 16>, mut dst: [f16], at: u64) = @intrinsic("simd_store_slice");
+/// Per-lane select: `t` where `m` is true, `f` where false.
+pub fn std.simd.f16x16.select(m: simd<bool, 16>, t: simd<f16, 16>, f: simd<f16, 16>) -> simd<f16, 16> = @intrinsic("simd_select");
+/// Lane-wise `a + b`.
+@inline(always) pub fn std.simd.f16x16.add(a: simd<f16, 16>, b: simd<f16, 16>) -> simd<f16, 16> { a + b }
+/// Lane-wise `a - b`.
+@inline(always) pub fn std.simd.f16x16.sub(a: simd<f16, 16>, b: simd<f16, 16>) -> simd<f16, 16> { a - b }
+/// Lane-wise `a * b`.
+@inline(always) pub fn std.simd.f16x16.mul(a: simd<f16, 16>, b: simd<f16, 16>) -> simd<f16, 16> { a * b }
+/// Every lane negated.
+@inline(always) pub fn std.simd.f16x16.neg(v: simd<f16, 16>) -> simd<f16, 16> { -v }
 
 pub fn std.simd.f16x2.from_array(a: [f16; 2]) -> simd<f16, 2> = @intrinsic("simd_from_array");
 

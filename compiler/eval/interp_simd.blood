@@ -623,6 +623,7 @@ priv fn eval_lane_op(m: compiler.BirModule, dst: Option<u32>, ty: u32, kind: com
             }
             eval_put(mut f, di, move heap_own(mut h, move .Record(out), mut clk, f)?)
         }
+        compiler.LaneOpKind.WmmaF16F32 | compiler.LaneOpKind.WmmaI8I32 | compiler.LaneOpKind.WmmaBf16F32 => fail Gap { what: "wmma is a device-only matrix op" }
     }
 }
 

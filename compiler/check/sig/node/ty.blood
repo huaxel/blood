@@ -33,6 +33,16 @@ pub fn sn_is_u8(types: blood.Types, ty: blood.TyId) -> bool {
     i < types.nodes.len() && types.nodes[i].eq(blood.TyNode.Int { signed: false, bits: 8 })
 }
 
+/// Whether `ty` is exactly `simd<lane, width>`.
+pub fn sn_simd_is(types: blood.Types, ty: blood.TyId, lane: blood.TyNode, width: u32) -> bool {
+    let i = blood.Ordinal.index(ty)
+    if i >= types.nodes.len() { return false }
+    match types.nodes[i] {
+        blood.TyNode.Simd { lane: l, width: w } => w == width && blood.Ordinal.index(l) < types.nodes.len() && types.nodes[blood.Ordinal.index(l)].eq(lane),
+        _ => false,
+    }
+}
+
 @derive(Copy)
 priv enum ElemPolicy { PlainBytes, Zeroable }
 

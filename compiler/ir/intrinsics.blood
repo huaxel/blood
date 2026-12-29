@@ -167,6 +167,9 @@ pub enum IntrinsicId {
     SimdSwizzle,
     SimdAlignr,
     SimdFma,
+    GpuWmmaF16F32,
+    GpuWmmaI8I32,
+    GpuWmmaBf16F32,
     SimdSatAdd,
     SimdSatSub,
     SimdReduceAdd,
@@ -488,6 +491,9 @@ priv const ROW_SIMD_SELECT: Row = Row { id: IntrinsicId.SimdSelect, total: true,
 priv const ROW_SIMD_SWIZZLE: Row = Row { id: IntrinsicId.SimdSwizzle, total: true, deterministic: true, result: Slot.Absent, args: [Slot.AnyView, Slot.AnyView], types: [Want.Simd, Want.Simd], ret: Want.Simd }
 priv const ROW_SIMD_ALIGNR: Row = Row { id: IntrinsicId.SimdAlignr, total: false, deterministic: true, result: Slot.Absent, args: [Slot.AnyView, Slot.AnyView, Slot.AnyView], types: [Want.Simd, Want.Simd, Want.Word { bits: 32 }], ret: Want.Simd }
 priv const ROW_SIMD_FMA: Row = Row { id: IntrinsicId.SimdFma, total: true, deterministic: true, result: Slot.Absent, args: [Slot.AnyView, Slot.AnyView, Slot.AnyView], types: [Want.Simd, Want.Simd, Want.Simd], ret: Want.Simd }
+priv const ROW_GPU_WMMA_F16_F32: Row = Row { id: IntrinsicId.GpuWmmaF16F32, total: true, deterministic: true, result: Slot.Absent, args: [Slot.AnyView, Slot.AnyView, Slot.AnyView], types: [Want.Simd, Want.Simd, Want.Simd], ret: Want.Simd }
+priv const ROW_GPU_WMMA_I8_I32: Row = Row { id: IntrinsicId.GpuWmmaI8I32, total: true, deterministic: true, result: Slot.Absent, args: [Slot.AnyView, Slot.AnyView, Slot.AnyView], types: [Want.Simd, Want.Simd, Want.Simd], ret: Want.Simd }
+priv const ROW_GPU_WMMA_BF16_F32: Row = Row { id: IntrinsicId.GpuWmmaBf16F32, total: true, deterministic: true, result: Slot.Absent, args: [Slot.AnyView, Slot.AnyView, Slot.AnyView], types: [Want.Simd, Want.Simd, Want.Simd], ret: Want.Simd }
 priv const ROW_SIMD_SAT_ADD: Row = Row { id: IntrinsicId.SimdSatAdd, total: true, deterministic: true, result: Slot.Absent, args: [Slot.AnyView, Slot.AnyView], types: [Want.Simd, Want.Simd], ret: Want.Simd }
 priv const ROW_SIMD_SAT_SUB: Row = Row { id: IntrinsicId.SimdSatSub, total: true, deterministic: true, result: Slot.Absent, args: [Slot.AnyView, Slot.AnyView], types: [Want.Simd, Want.Simd], ret: Want.Simd }
 priv const ROW_SIMD_REDUCE_ADD: Row = Row { id: IntrinsicId.SimdReduceAdd, total: true, deterministic: true, result: Slot.Absent, args: [Slot.AnyView], types: [Want.Simd], ret: Want.Elem }
@@ -580,7 +586,7 @@ priv const ROW_BUF_DROP_FROM_DISCARD: Row = Row { id: .BufDropFromDiscard, ..ROW
 
 priv const ROW_PTX_ASM: Row = Row { id: .PtxAsm, total: false, deterministic: false, worker_sync: false, result: .Absent, args: [], caps: blood.Cap.Unsafe.bit(), types: [], ret: .Unit }
 
-pub const ROWS: [Row; 183] = [
+pub const ROWS: [Row; 186] = [
     ROW_SIZE_OF, ROW_ALIGN_OF, ROW_ATOMIC_ADDR, ROW_ATOMIC_COMPARE_EXCHANGE, ROW_ATOMIC_COMPARE_EXCHANGE_AT, ROW_ATOMIC_FENCE,
     ROW_ATOMIC_FETCH_ADD, ROW_ATOMIC_FETCH_ADD_AT, ROW_ATOMIC_FETCH_AND, ROW_ATOMIC_FETCH_AND_AT, ROW_ATOMIC_FETCH_OR, ROW_ATOMIC_FETCH_OR_AT,
     ROW_ATOMIC_FETCH_SUB, ROW_ATOMIC_FETCH_SUB_AT, ROW_ATOMIC_INTO_INNER, ROW_ATOMIC_LOAD, ROW_ATOMIC_LOAD_AT, ROW_ATOMIC_STORE,
@@ -601,7 +607,7 @@ pub const ROWS: [Row; 183] = [
     ROW_WALL_NS, ROW_WRAPPING_ADD, ROW_WRAPPING_MUL, ROW_WRAPPING_SUB, ROW_SITE_HERE, ROW_BUF_TAKE,
     ROW_BUF_DROP_FROM, ROW_HEAP_BYTES, ROW_BUFFER_COPIES, ROW_STEPS, ROW_VOLATILE_ZERO_BYTES, ROW_RT_SLICE_FROM_PARTS,
     ROW_SIMD_LOAD, ROW_SIMD_LOAD_SLICE, ROW_SIMD_STORE, ROW_SIMD_MOVEMASK, ROW_SIMD_SELECT, ROW_SIMD_SWIZZLE,
-    ROW_SIMD_ALIGNR, ROW_SIMD_FMA, ROW_SIMD_SAT_ADD, ROW_SIMD_SAT_SUB, ROW_SIMD_REDUCE_ADD, ROW_SIMD_POPCOUNT,
+    ROW_SIMD_ALIGNR, ROW_SIMD_FMA, ROW_GPU_WMMA_F16_F32, ROW_GPU_WMMA_I8_I32, ROW_GPU_WMMA_BF16_F32, ROW_SIMD_SAT_ADD, ROW_SIMD_SAT_SUB, ROW_SIMD_REDUCE_ADD, ROW_SIMD_POPCOUNT,
     ROW_CRYPTO_SHA256_BLOCKS, ROW_RT_JOB_PARTS, ROW_RT_BUF_FROM_PARTS, ROW_SIMD_STORE_SLICE, ROW_RT_ROOT_ADDR, ROW_RT_TLS_ADDR,
     ROW_CURRENT_TID, ROW_TARGET_OS, ROW_TYPE_ID_LO, ROW_TYPE_ID_HI, ROW_STATE_ABI_LO, ROW_STATE_ABI_HI,
     ROW_RT_SLICE_PTR, ROW_RT_SLICE_MUT_AT, ROW_TARGET_OS_ENUM,
@@ -639,11 +645,11 @@ priv const META_TOTAL: u64 = 1 << 8
 priv const META_DETERMINISTIC: u64 = 1 << 9
 priv const META_TARGET_ABI: u64 = 1 << 10
 
-priv const ROW_META: [u64; 183] = {
-    let out: [u64; 183] = [0; 183]
+priv const ROW_META: [u64; 186] = {
+    let out: [u64; 186] = [0; 186]
     let rows = ROWS
     let _ = out[if rows.len == out.len { 0 } else { out.len }]
-    for k in 0..183 {
+    for k in 0..186 {
         let r = rows[k]
         let argc = r.args.len()
         let _ = out[if argc <= 10 { 0 } else { out.len }]
@@ -673,8 +679,8 @@ priv const ROW_META: [u64; 183] = {
 
 /// Pure copy 1-byte ordinal-to-id table derived at compile time from `ROWS`, so `from_ordinal`
 /// reads `.rodata` directly without copying or retaining the non-copy `ROWS` array.
-priv const ROW_IDS: [IntrinsicId; 183] = {
-    let out: [IntrinsicId; 183] = [.SizeOf; 183]
+priv const ROW_IDS: [IntrinsicId; 186] = {
+    let out: [IntrinsicId; 186] = [.SizeOf; 186]
     let rows = ROWS
     let _ = out[if rows.len == out.len { 0 } else { out.len }]
     for k in 0..out.len {
@@ -735,7 +741,7 @@ pub fn row_at(id: IntrinsicId) -> Row {
         IntrinsicId.Steps => ROW_STEPS, IntrinsicId.VolatileZeroBytes => ROW_VOLATILE_ZERO_BYTES, IntrinsicId.RtSliceFromParts => ROW_RT_SLICE_FROM_PARTS,
         IntrinsicId.SimdLoad => ROW_SIMD_LOAD, IntrinsicId.SimdLoadSlice => ROW_SIMD_LOAD_SLICE, IntrinsicId.SimdStore => ROW_SIMD_STORE,
         IntrinsicId.SimdMovemask => ROW_SIMD_MOVEMASK, IntrinsicId.SimdSelect => ROW_SIMD_SELECT, IntrinsicId.SimdSwizzle => ROW_SIMD_SWIZZLE,
-        IntrinsicId.SimdAlignr => ROW_SIMD_ALIGNR, IntrinsicId.SimdFma => ROW_SIMD_FMA, IntrinsicId.SimdSatAdd => ROW_SIMD_SAT_ADD,
+        IntrinsicId.SimdAlignr => ROW_SIMD_ALIGNR, IntrinsicId.SimdFma => ROW_SIMD_FMA, IntrinsicId.GpuWmmaF16F32 => ROW_GPU_WMMA_F16_F32, IntrinsicId.GpuWmmaI8I32 => ROW_GPU_WMMA_I8_I32, IntrinsicId.GpuWmmaBf16F32 => ROW_GPU_WMMA_BF16_F32, IntrinsicId.SimdSatAdd => ROW_SIMD_SAT_ADD,
         IntrinsicId.SimdSatSub => ROW_SIMD_SAT_SUB, IntrinsicId.SimdReduceAdd => ROW_SIMD_REDUCE_ADD, IntrinsicId.SimdPopcount => ROW_SIMD_POPCOUNT,
         IntrinsicId.CryptoSha256Blocks => ROW_CRYPTO_SHA256_BLOCKS, IntrinsicId.RtJobParts => ROW_RT_JOB_PARTS, IntrinsicId.RtBufFromParts => ROW_RT_BUF_FROM_PARTS,
         IntrinsicId.SimdStoreSlice => ROW_SIMD_STORE_SLICE, IntrinsicId.RtRootAddr => ROW_RT_ROOT_ADDR, IntrinsicId.RtTlsAddr => ROW_RT_TLS_ADDR,
@@ -911,12 +917,14 @@ pub fn id_of(text: str) -> Option<IntrinsicId> {
             "rt_free_guarded" => Option.Some(IntrinsicId.RtFreeGuarded), "rt_slice_mut_at" => Option.Some(IntrinsicId.RtSliceMutAt),
             "fork_read_token" => .Some(.ForkReadToken),
             "simd_from_array" => Option.Some(IntrinsicId.SimdFromArray), "simd_load_slice" => Option.Some(IntrinsicId.SimdLoadSlice), "simd_reduce_add" => Option.Some(IntrinsicId.SimdReduceAdd),
+            "gpu_wmma_i8_i32" => Option.Some(IntrinsicId.GpuWmmaI8I32),
             _ => Option.None
         },
         16 => match text {
             "atomic_fetch_add" => Option.Some(IntrinsicId.AtomicFetchAdd), "atomic_fetch_and" => Option.Some(IntrinsicId.AtomicFetchAnd),
             "atomic_fetch_sub" => Option.Some(IntrinsicId.AtomicFetchSub), "region_slice_new" => Option.Some(IntrinsicId.RegionSliceNew),
             "simd_store_slice" => Option.Some(IntrinsicId.SimdStoreSlice),
+            "gpu_wmma_f16_f32" => Option.Some(IntrinsicId.GpuWmmaF16F32),
             "volatile_load_at" => .Some(.VolatileLoadAt),
             _ => Option.None
         },
@@ -924,6 +932,7 @@ pub fn id_of(text: str) -> Option<IntrinsicId> {
             "atomic_into_inner" => Option.Some(IntrinsicId.AtomicIntoInner), "crc32_ieee_update" => Option.Some(IntrinsicId.Crc32IeeeUpdate), "rt_atomic_add_i64" => Option.Some(IntrinsicId.RtAtomicAddI64),
             "rt_str_from_parts" => Option.Some(IntrinsicId.RtStrFromParts), "rt_buf_from_parts" => Option.Some(IntrinsicId.RtBufFromParts),
             "simd_from_bitmask" => .Some(.SimdFromBitmask),
+            "gpu_wmma_bf16_f32" => Option.Some(IntrinsicId.GpuWmmaBf16F32),
             "volatile_store_at" => .Some(.VolatileStoreAt),
             _ => Option.None
         },

@@ -97,7 +97,7 @@ priv fn vb_check_op(types: Vec<compiler.BirTypeNode>, f: compiler.BirFunction, m
                 | compiler.LaneOpKind.SDot | compiler.LaneOpKind.Madd | compiler.LaneOpKind.WidenU8
                 | compiler.LaneOpKind.WidenI8 | compiler.LaneOpKind.UsDot
                 | compiler.LaneOpKind.Compress | compiler.LaneOpKind.FromBitmask
-                | compiler.LaneOpKind.Bitcast => match bounds {
+                | compiler.LaneOpKind.Bitcast | compiler.LaneOpKind.WmmaF16F32 | compiler.LaneOpKind.WmmaI8I32 | compiler.LaneOpKind.WmmaBf16F32 => match bounds {
                     compiler.Bounds.Checked | compiler.Bounds.Proved => bounds
                     compiler.Bounds.IndexMax { .. } => fail ProofInvalid { block: bi, inst: ii, kind: ProofSite.LaneBounds }
                 }

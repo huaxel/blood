@@ -5202,3 +5202,51 @@ test "LaneOpKind.Bitcast emits aligned IR, skips redundant same-type casts, stay
         }
     }
 }
+
+priv fn wmma_probe_wire(kind: LaneOpKind, target: str, sym_id: u64) -> BirWire {
+    let m = empty_module()
+    let (a_ty, c_ty) = if kind is LaneOpKind.WmmaF16F32 {
+        (BirTypeNode.Simd { lane: BirScalar.F16, width: 16u32 }, BirTypeNode.Simd { lane: BirScalar.F32, width: 8u32 })
+    } else if kind is LaneOpKind.WmmaBf16F32 {
+        (BirTypeNode.Simd { lane: BirScalar.I16, width: 16u32 }, BirTypeNode.Simd { lane: BirScalar.F32, width: 8u32 })
+    } else {
+        (BirTypeNode.Simd { lane: BirScalar.I32, width: 4u32 }, BirTypeNode.Simd { lane: BirScalar.I32, width: 8u32 })
+    }
+    m.types = [a_ty, c_ty]
+    m.refs = [tcallee(sym_id)]
+    let params: Vec<BirParam> = [
+        BirParam { name: "a", slot: 0, ty: 0, convention: ParamConvention.Read },
+        BirParam { name: "b", slot: 1, ty: 0, convention: ParamConvention.Read },
+        BirParam { name: "c", slot: 2, ty: 1, convention: ParamConvention.Read },
+    ]
+    let slots: Vec<BirSlot> = [
+        BirSlot { id: 0, name: "a", ty: 0, kind: BirSlotKind.ParamBorrow },
+        BirSlot { id: 1, name: "b", ty: 0, kind: BirSlotKind.ParamBorrow },
+        BirSlot { id: 2, name: "c", ty: 1, kind: BirSlotKind.ParamBorrow },
+    ]
+    let insts: Vec<BirInst> = [
+        ir_probe_copy_load(0, BirPlace { root: 0, projections: [] }),
+        ir_probe_copy_load(1, BirPlace { root: 1, projections: [] }),
+        ir_probe_copy_load(2, BirPlace { root: 2, projections: [] }),
+        ir_probe_inst(BirOp.LaneOp { dst: Option.Some(3), ty: 1, kind, args: [0, 1, 2], place: Option.None, bounds: Bounds.Proved }),
+    ]
+    let f = ir_probe_fn(0, params, slots, 1, [0, 0, 1, 1], insts, 3)
+    m.functions.push(BirFunctionEntry { def: 0, function: f })
+    BirWire { target: target.clone(), entry_abi: EntryAbi.Program, arena_capacity_bytes: 0, unchecked_bounds: false, module: m, library: Option<AbiPlan>.None }
+}
+
+test "WMMA lane ops emit the AMDGCN WMMA runtime helper calls" {
+    let u16 = ir_probe_unit(wmma_probe_wire(LaneOpKind.WmmaF16F32, "amdgcn-amd-amdhsa", 0x8a01u64), [])?
+    let ir16 = emit_fn_unit(u16)?
+    assert ir16.contains("declare <8 x float> @__blood_gpu_wmma_f16_f32(<16 x half>, <16 x half>, <8 x float>) nounwind")
+    assert ir16.contains("call <8 x float> @__blood_gpu_wmma_f16_f32(<16 x half>")
+    let u8 = ir_probe_unit(wmma_probe_wire(LaneOpKind.WmmaI8I32, "amdgcn-amd-amdhsa", 0x8a02u64), [])?
+    let ir8 = emit_fn_unit(u8)?
+    assert ir8.contains("declare <8 x i32> @__blood_gpu_wmma_i8_i32(<4 x i32>, <4 x i32>, <8 x i32>) nounwind")
+    assert ir8.contains("call <8 x i32> @__blood_gpu_wmma_i8_i32(<4 x i32>")
+    let ubf = ir_probe_unit(wmma_probe_wire(LaneOpKind.WmmaBf16F32, "amdgcn-amd-amdhsa", 0x8a03u64), [])?
+    let irbf = emit_fn_unit(ubf)?
+    assert irbf.contains("declare <8 x float> @__blood_gpu_wmma_bf16_f32(<16 x i16>, <16 x i16>, <8 x float>) nounwind")
+    assert irbf.contains("call <8 x float> @__blood_gpu_wmma_bf16_f32(<16 x i16>")
+}
+

@@ -72,7 +72,7 @@ priv fn intr_family(row: blood.intrinsics.IntrinsicId) -> IntrFamily {
         | blood.intrinsics.IntrinsicId.SimdSdot | blood.intrinsics.IntrinsicId.SimdMadd
         | blood.intrinsics.IntrinsicId.SimdWidenU8 | blood.intrinsics.IntrinsicId.SimdWidenI8
         | blood.intrinsics.IntrinsicId.SimdUsdot | blood.intrinsics.IntrinsicId.SimdCompress
-        | .SimdFromBitmask | .SimdBitcast => IntrFamily.Simd
+        | .SimdFromBitmask | .SimdBitcast | .GpuWmmaF16F32 | .GpuWmmaI8I32 | .GpuWmmaBf16F32 => IntrFamily.Simd
         blood.intrinsics.IntrinsicId.CellLoadAt | blood.intrinsics.IntrinsicId.CellStoreAt
         | blood.intrinsics.IntrinsicId.ParkU32 | blood.intrinsics.IntrinsicId.RtAlloc
         | blood.intrinsics.IntrinsicId.RtAtomicAddI64 | blood.intrinsics.IntrinsicId.RtAtomicLoadU64
@@ -621,6 +621,15 @@ priv fn write_simd_intrinsic(env: WriteEnv, g: Cfg, dst: u32, row: blood.intrins
         }
         blood.intrinsics.IntrinsicId.SimdFma => {
             compiler.BirOp.LaneOp { dst: Option.Some(dst), ty: dt, kind: compiler.LaneOpKind.Fma, args: [write_arg(args[0])?, write_arg(args[1])?, write_arg(args[2])?], place: Option.None, bounds: compiler.Bounds.Proved }
+        }
+        blood.intrinsics.IntrinsicId.GpuWmmaF16F32 => {
+            compiler.BirOp.LaneOp { dst: Option.Some(dst), ty: dt, kind: compiler.LaneOpKind.WmmaF16F32, args: [write_arg(args[0])?, write_arg(args[1])?, write_arg(args[2])?], place: Option.None, bounds: compiler.Bounds.Proved }
+        }
+        blood.intrinsics.IntrinsicId.GpuWmmaI8I32 => {
+            compiler.BirOp.LaneOp { dst: Option.Some(dst), ty: dt, kind: compiler.LaneOpKind.WmmaI8I32, args: [write_arg(args[0])?, write_arg(args[1])?, write_arg(args[2])?], place: Option.None, bounds: compiler.Bounds.Proved }
+        }
+        blood.intrinsics.IntrinsicId.GpuWmmaBf16F32 => {
+            compiler.BirOp.LaneOp { dst: Option.Some(dst), ty: dt, kind: compiler.LaneOpKind.WmmaBf16F32, args: [write_arg(args[0])?, write_arg(args[1])?, write_arg(args[2])?], place: Option.None, bounds: compiler.Bounds.Proved }
         }
         blood.intrinsics.IntrinsicId.SimdSatAdd => {
             compiler.BirOp.LaneOp { dst: Option.Some(dst), ty: dt, kind: compiler.LaneOpKind.SatAdd, args: [write_arg(args[0])?, write_arg(args[1])?], place: Option.None, bounds: compiler.Bounds.Proved }

@@ -488,6 +488,45 @@ operator and its operand (`- x` / `| x`) to continue the line.
 `len()` is a method on `str`, `[T]`, `[T; N]`, `Vec` and `Map` (`s.len()`, `xs.len()`, `v.len()`);
 the older field form `s.len` still parses on `str` and slices. `v[i]` borrows and traps `bounds_check` out of range; `v.get(i)?` clones or fails `NotFound`.
 
+## GPU kernels
+
+```blood
+@gpu_kernel("k_saxpy")
+pub fn saxpy(x: u64, y: u64, a: f32, n: i32) {
+    std.gpu.launch_bounds(256, 1)
+    let i = std.gpu.bid_x() * 256 + std.gpu.tid()
+    if i < n {
+        let idx = i.to_u64()
+        std.gpu.st_f32(y, idx, a * std.gpu.ld_f32(x, idx) + std.gpu.ld_f32(y, idx))
+    }
+}
+```
+
+`@gpu_kernel` (optionally with a string symbol name; it defaults to the function name) marks a
+top-level device kernel on `--target amdgcn-amd-amdhsa --cpu gfx1151`. Leading `u64` parameters
+are buffer bindings (global `addrspace(1)` pointers); trailing scalar parameters are kernel
+arguments. Kernels return `()`, cannot declare `fails`, and follow the bare-entry rules (no
+`@budget`, `provide`, arena, task scopes, or host `extern service`). Annotate the kernel and
+its device helpers with `@overflow(wrap)`; checked arithmetic in helpers bloats GPU code. `std.gpu` exposes the
+portable device surface: `tid`, `ntid`, `bid_x`/`bid_y`/`bid_z`, `sync`, `launch_bounds`,
+global `ld_*`/`st_*` (including byte-addressed `ld_u32_at`, vector `ld_u32x4_at`/`ld_u32x4_at2`/`ld_u32x8_at`, `st_u64`/`st_f32x4`, `st_half_f32`, and `sdot4`), shared-memory `smem_ld_*`/`smem_st_*` (4 KiB), `smem16_ld_*`/`smem16_st_*` (16 KiB), and `smem32_ld_*`/`smem32_st_*` (32 KiB, with `u64`/`half`/`u32x4`/`f32x4`/`f32x8` access), `fdiv_f32`/`sqrt_f32`/`rsqrt_f32`/`exp2_f32`,
+`wave_sum_u32`/`wave_readlane_u32`/`wave_ballot_u32`/`wave_any`/`wave_all`/`wave_perm_u32`/`wave_permlanex16_u32`, `wmma_f16_f32`/`wmma_bf16_f32`/`wmma_i8_i32`, and `set_trap_flag(base, idx)` to record a failed
+bounds/overflow check as `1u32` at element `idx` of binding `base` before returning. Build with
+`blood build app.main --target amdgcn-amd-amdhsa --cpu gfx1151 -o kernels.hsaco`;
+`--target spirv-unknown-vulkan` emits a Vulkan compute module (`.spv`) with descriptor set 0
+buffer bindings and a parameter buffer at binding `nb`; float ops are marked `NoContraction`
+and f32 `/` and `sqrt` use correctly rounded f64 helpers (`Float64` capability) (requires
+LLVM 22 `llc`, `llvm-link`, and `opt` on `PATH`). On SPIR-V targets, `simd<T, N>` vectors
+lower to one element per GPU lane (group width `N`, a power of two `<= 32`): element-wise ops
+become scalar ops on the thread's own lane, `extractelement`/`shufflevector` become subgroup
+lane reads, `insertelement` becomes a lane select, mask `bitcast`/`reduce.or`/`reduce.and`
+become a subgroup ballot, and vector loads/stores become per-lane scalar accesses; `std.simd`
+reductions and `abs`/`to_i32`/`to_f32` lower without a rewrite stage. On AMDGCN,
+`std.gpu.wmma_f16_f32`, `std.gpu.wmma_bf16_f32`, and `std.gpu.wmma_i8_i32` lower to the
+gfx11 16x16x16 WMMA instructions (`simd<f16, 16>` / `simd<i16, 16>` / `simd<i32, 4>`
+fragments, `simd<f32, 8>` / `simd<i32, 8>` accumulators); SPIR-V builds that use WMMA fail
+with a clear diagnostic because LLVM 22 has no cooperative-matrix lowering.
+
 ## Tests
 
 `test "what it checks" { assert <bool> }` beside the code. Every `assert` is one check; failures

@@ -893,7 +893,36 @@ pub fn emit_lane_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
         LaneOpKind.Compress => emit_lane_compress(mut out, mut fe, ctx, dst, args)?
         LaneOpKind.FromBitmask => emit_lane_from_bitmask(mut out, mut fe, ctx, dst, args)?
         LaneOpKind.Bitcast => emit_lane_bitcast(mut out, mut fe, ctx, dst, args)?
+        LaneOpKind.WmmaF16F32 | LaneOpKind.WmmaI8I32 | LaneOpKind.WmmaBf16F32 => emit_lane_wmma(mut out, mut fe, ctx, kind, dst, args)?
     }
+}
+
+/// 16x16x16 matrix multiply-accumulate on AMDGCN: `ctx.vt` is the 8-lane accumulator result
+/// type; `a`/`b` are the 16-lane f16 or 4-lane i32 fragments.
+priv fn emit_lane_wmma(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, kind: LaneOpKind, dst: Option<u32>, args: Vec<u32>) fails { BodyGap } {
+    let Option.Some(d) = dst else { fail BodyGap { reason: "lane wmma missing dst" } }
+    if args.len() != 3 { fail BodyGap { reason: "lane wmma args" } }
+    let n = fresh_tmp(mut fe)
+    if kind is LaneOpKind.WmmaF16F32 {
+        let av = load_lane_value(mut out, mut fe, ctx.c.f, args[0], "<16 x half>", 16u64)
+        let bv = load_lane_value(mut out, mut fe, ctx.c.f, args[1], "<16 x half>", 16u64)
+        let cv = load_lane_value(mut out, mut fe, ctx.c.f, args[2], ctx.vt, ctx.al)
+        emit_ir4(mut out, fe, "  %lwmma_~n = call ~0 @__blood_gpu_wmma_f16_f32(~1 ~2, ~1 ~3", n, ctx.vt, "<16 x half>", av, bv)
+        emit_ir2(mut out, fe, ", ~0 ~1)\n", n, ctx.vt, cv)
+    } else if kind is LaneOpKind.WmmaBf16F32 {
+        let av = load_lane_value(mut out, mut fe, ctx.c.f, args[0], "<16 x i16>", 32u64)
+        let bv = load_lane_value(mut out, mut fe, ctx.c.f, args[1], "<16 x i16>", 32u64)
+        let cv = load_lane_value(mut out, mut fe, ctx.c.f, args[2], ctx.vt, ctx.al)
+        emit_ir4(mut out, fe, "  %lwmma_~n = call ~0 @__blood_gpu_wmma_bf16_f32(~1 ~2, ~1 ~3", n, ctx.vt, "<16 x i16>", av, bv)
+        emit_ir2(mut out, fe, ", ~0 ~1)\n", n, ctx.vt, cv)
+    } else {
+        let av = load_lane_value(mut out, mut fe, ctx.c.f, args[0], "<4 x i32>", 16u64)
+        let bv = load_lane_value(mut out, mut fe, ctx.c.f, args[1], "<4 x i32>", 16u64)
+        let cv = load_lane_value(mut out, mut fe, ctx.c.f, args[2], ctx.vt, ctx.al)
+        emit_ir4(mut out, fe, "  %lwmma_~n = call ~0 @__blood_gpu_wmma_i8_i32(~1 ~2, ~1 ~3", n, ctx.vt, "<4 x i32>", av, bv)
+        emit_ir2(mut out, fe, ", ~0 ~1)\n", n, ctx.vt, cv)
+    }
+    bind_lane_vec(mut out, fe, d, ctx.vt, "%lwmma_$n", ctx.al)
 }
 
 priv fn push_swizzle128_decl(mut set: Vec<EmitRow>, intr: str) {
@@ -955,6 +984,9 @@ priv fn push_lane_op_decls(m: BirModule, target: LlvmTarget, isa: SimdIsa, dotpr
         .Alignr => if alignr_pshufb_intr(isa, parts) is .Some(intr) {
             push_swizzle128_decl(mut set, intr)
         }
+        LaneOpKind.WmmaF16F32 => set.push(c_decl("__blood_gpu_wmma_f16_f32", "declare <8 x float> @__blood_gpu_wmma_f16_f32(<16 x half>, <16 x half>, <8 x float>) nounwind"))
+        LaneOpKind.WmmaI8I32 => set.push(c_decl("__blood_gpu_wmma_i8_i32", "declare <8 x i32> @__blood_gpu_wmma_i8_i32(<4 x i32>, <4 x i32>, <8 x i32>) nounwind"))
+        LaneOpKind.WmmaBf16F32 => set.push(c_decl("__blood_gpu_wmma_bf16_f32", "declare <8 x float> @__blood_gpu_wmma_bf16_f32(<16 x i16>, <16 x i16>, <8 x float>) nounwind"))
         // Fallback intrinsics are shared with Swizzle/Movemask/unary bit ops, so declare them here
         // where standalone units deduplicate `c_decls`. AVX-512 `mask.compress` stays at the emit
         // site because this collector does not receive per-function `simd_features`.

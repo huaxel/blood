@@ -564,6 +564,7 @@ fn NativeCode.lane_op(mut c: NativeCode, b: NativeBody, dst: Option<u32>, ty: u3
             c.write(.A5, b.reg(d), .Acc, v.n)
             c.lane_next(v, top)
         }
+        .WmmaF16F32 | .WmmaI8I32 | .WmmaBf16F32 => fail NativeGap.Inst(.LaneOp)
     }
 }
 

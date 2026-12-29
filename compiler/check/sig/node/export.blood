@@ -401,6 +401,33 @@ pub fn sn_intrinsic_types(intrinsic: Option<str>, params: Vec<blood.SigParam>, r
             }
             return
         }
+        if id is .GpuWmmaF16F32 {
+            let ok = params.len() == 3
+                && sn_simd_is(types, params[0].ty, blood.TyNode.Float { bits: 16 }, 16u32)
+                && sn_simd_is(types, params[1].ty, blood.TyNode.Float { bits: 16 }, 16u32)
+                && sn_simd_is(types, params[2].ty, blood.TyNode.Float { bits: 32 }, 8u32)
+                && sn_simd_is(types, ret, blood.TyNode.Float { bits: 32 }, 8u32)
+            if !ok { fail sn_intrinsic_refusal(body, "@intrinsic(\"gpu_wmma_f16_f32\") requires `(simd<f16, 16>, simd<f16, 16>, simd<f32, 8>) -> simd<f32, 8>`") }
+            return
+        }
+        if id is .GpuWmmaI8I32 {
+            let ok = params.len() == 3
+                && sn_simd_is(types, params[0].ty, blood.TyNode.Int { signed: true, bits: 32 }, 4u32)
+                && sn_simd_is(types, params[1].ty, blood.TyNode.Int { signed: true, bits: 32 }, 4u32)
+                && sn_simd_is(types, params[2].ty, blood.TyNode.Int { signed: true, bits: 32 }, 8u32)
+                && sn_simd_is(types, ret, blood.TyNode.Int { signed: true, bits: 32 }, 8u32)
+            if !ok { fail sn_intrinsic_refusal(body, "@intrinsic(\"gpu_wmma_i8_i32\") requires `(simd<i32, 4>, simd<i32, 4>, simd<i32, 8>) -> simd<i32, 8>`") }
+            return
+        }
+        if id is .GpuWmmaBf16F32 {
+            let ok = params.len() == 3
+                && sn_simd_is(types, params[0].ty, blood.TyNode.Int { signed: true, bits: 16 }, 16u32)
+                && sn_simd_is(types, params[1].ty, blood.TyNode.Int { signed: true, bits: 16 }, 16u32)
+                && sn_simd_is(types, params[2].ty, blood.TyNode.Float { bits: 32 }, 8u32)
+                && sn_simd_is(types, ret, blood.TyNode.Float { bits: 32 }, 8u32)
+            if !ok { fail sn_intrinsic_refusal(body, "@intrinsic(\"gpu_wmma_bf16_f32\") requires `(simd<i16, 16>, simd<i16, 16>, simd<f32, 8>) -> simd<f32, 8>`") }
+            return
+        }
         // Seed `lanes` from the return mask before checking `Want.MaskBits` on parameter 0.
         if id is .SimdFromBitmask {
             if !sn_want_holds(row.ret, deps, types, ret, mut elem, mut lanes) {

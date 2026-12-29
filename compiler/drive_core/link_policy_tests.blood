@@ -993,6 +993,13 @@ test "drive test_runner: link_argv RELR policy ignores native-target override an
     }
 }
 
+test "AMDGCN release code objects keep their symbol table and skip host RELRO flags" {
+    let plan = LinkPlan { objects: ["/o/a.o"], out_path: "out/k.hsaco", purpose: EmitPurpose.Release, target: AMDGCN_AMDHSA }
+    let argv = link_argv(plan, LinkInputs {}, "out/k.rsp", "out/k.tmp", LinkLld.Versioned { ver: 23 })
+    assert !argv.contains("-Wl,-s") && !argv.contains("-Wl,-z,relro,-z,now")
+    assert argv.contains("-Wl,--icf=safe") && argv.contains("-Wl,--gc-sections")
+}
+
 @target(os: "linux")
 priv extern service LinkTestGlibcSys {
     fn dlsym(handle: u64, name: str) -> u64 = "dlsym";

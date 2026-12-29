@@ -1597,9 +1597,49 @@ test "AMDGCN runtime unit carries the std.gpu helper surface" {
     assert ir.contains("define i32 @__blood_gpu_tid()")
     assert ir.contains("@llvm.amdgcn.implicitarg.ptr()")
     assert ir.contains("addrspace(3) global [1024 x i32] undef")
+    assert ir.contains("addrspace(3) global [8192 x i32] undef")
     assert ir.contains("@__blood_gpu_smem_st_u32")
+    assert ir.contains("@__blood_gpu_smem_ld_u64(i32 %idx)")
+    assert ir.contains("@__blood_gpu_smem_st_half_f32(i32 %idx, float %val)")
+    assert ir.contains("@__blood_gpu_smem32_ld_u32(i32 %idx)")
+    assert ir.contains("@__blood_gpu_smem32_st_f32(i32 %idx, float %val)")
+    assert ir.contains("@__blood_gpu_smem32_ld_u64(i32 %idx)")
+    assert ir.contains("@__blood_gpu_smem32_ld_u64_at(i32 %boff)")
+    assert ir.contains("@__blood_gpu_smem32_st_u64_at(i32 %boff, i64 %val)")
+    assert ir.contains("define <4 x i32> @__blood_gpu_smem32_ld_u32x4_vec(i32 %idx)")
+    assert ir.contains("define void @__blood_gpu_smem32_st_u32x4_vec(i32 %idx, <4 x i32> %val)")
+    assert ir.contains("@__blood_gpu_smem32_st_half_f32(i32 %idx, float %val)")
+    assert ir.contains("@__blood_gpu_st_u64(i64 %base, i64 %idx, i64 %val)")
+    assert ir.contains("@__blood_gpu_smem16_ld_u32(i32 %idx)")
+    assert ir.contains("@__blood_gpu_smem16_st_f32(i32 %idx, float %val)")
+    assert ir.contains("@__blood_gpu_smem16_ld_u64(i32 %idx)")
+    assert ir.contains("@__blood_gpu_smem16_st_half_f32(i32 %idx, float %val)")
+    assert ir.contains("@__blood_gpu_ld_u32_at(i64 %base, i64 %idx)")
+    assert ir.contains("@__blood_gpu_ld_u64_at(i64 %base, i64 %idx)")
+    assert ir.contains("@__blood_gpu_ld_u64_at2(i64 %base, i64 %idx)")
+    assert ir.contains("@__blood_gpu_sdot4(i32 %a, i32 %b, i32 %c)")
+    assert ir.contains("llvm.amdgcn.sdot4")
     assert ir.contains("@__blood_gpu_wave_sum_u32")
     assert ir.contains("llvm.amdgcn.wave.reduce.add.i32")
+    assert ir.contains("@__blood_gpu_wave_ballot_u32(i8 %p)")
+    assert ir.contains("llvm.amdgcn.ballot.i64")
+    assert ir.contains("@__blood_gpu_wave_any(i8 %p)")
+    assert ir.contains("@__blood_gpu_wave_all(i8 %p)")
+    assert ir.contains("@__blood_gpu_wave_perm_u32(i32 %v, i32 %a, i32 %b)")
+    assert ir.contains("llvm.amdgcn.perm")
+    assert ir.contains("@__blood_gpu_wave_permlanex16_u32(i32 %v)")
+    assert ir.contains("llvm.amdgcn.permlanex16")
+    assert ir.contains("@__blood_gpu_wmma_f16_f32(<16 x half> %a, <16 x half> %b, <8 x float> %c)")
+    assert ir.contains("llvm.amdgcn.wmma.f32.16x16x16.f16.v8f32.v16f16")
+    assert ir.contains("@__blood_gpu_wmma_i8_i32(<4 x i32> %a, <4 x i32> %b, <8 x i32> %c)")
+    assert ir.contains("llvm.amdgcn.wmma.i32.16x16x16.iu8.v8i32.v4i32")
+    assert ir.contains("@__blood_gpu_wmma_bf16_f32(<16 x i16> %a, <16 x i16> %b, <8 x float> %c)")
+    assert ir.contains("llvm.amdgcn.wmma.f32.16x16x16.bf16.v8f32.v16i16")
+    assert ir.contains("@__blood_gpu_round_fix")
+    assert ir.contains("@__blood_gpu_fdiv_f32(float %a, float %b)")
+    assert ir.contains("%dq = fdiv double %da, %db")
+    assert ir.contains("@__blood_gpu_sqrt_f32(float %a)")
+    assert ir.contains("call double @llvm.sqrt.f64(double %da)")
 }
 
 test "SPIR-V runtime unit uses Vulkan SPIR-V intrinsics and no host libc" {
@@ -1608,8 +1648,41 @@ test "SPIR-V runtime unit uses Vulkan SPIR-V intrinsics and no host libc" {
     assert ir.contains("llvm.spv.flattened.thread.id.in.group")
     assert ir.contains("llvm.spv.workgroup.size")
     assert ir.contains("llvm.spv.resource.handlefrombinding")
+    assert ir.contains("addrspace(3) global [8192 x i32] zeroinitializer")
+    assert ir.contains("@__blood_gpu_smem_ld_u64(i32 %idx)")
+    assert ir.contains("@__blood_gpu_smem_st_half_f32(i32 %idx, float %val)")
+    assert ir.contains("@__blood_gpu_smem32_ld_u32(i32 %idx)")
+    assert ir.contains("@__blood_gpu_smem32_st_f32(i32 %idx, float %val)")
+    assert ir.contains("@__blood_gpu_smem32_ld_u64(i32 %idx)")
+    assert ir.contains("@__blood_gpu_smem32_ld_u64_at(i32 %boff)")
+    assert ir.contains("@__blood_gpu_smem32_st_u64_at(i32 %boff, i64 %val)")
+    assert ir.contains("define <4 x i32> @__blood_gpu_smem32_ld_u32x4_vec(i32 %idx)")
+    assert ir.contains("define void @__blood_gpu_smem32_st_u32x4_vec(i32 %idx, <4 x i32> %val)")
+    assert ir.contains("@__blood_gpu_smem32_st_half_f32(i32 %idx, float %val)")
+    assert ir.contains("@__blood_gpu_st_u64(i64 %base, i64 %idx, i64 %val)")
+    assert ir.contains("@__blood_gpu_smem16_ld_u32(i32 %idx)")
+    assert ir.contains("@__blood_gpu_smem16_st_f32(i32 %idx, float %val)")
+    assert ir.contains("@__blood_gpu_smem16_ld_u64(i32 %idx)")
+    assert ir.contains("@__blood_gpu_smem16_st_half_f32(i32 %idx, float %val)")
     assert ir.contains("llvm.spv.wave.reduce.sum.i32")
+    assert ir.contains("@__blood_gpu_wave_ballot_u32(i8 %p)")
+    assert ir.contains("llvm.spv.wave.ballot")
+    assert ir.contains("@__blood_gpu_wave_any(i8 %p)")
+    assert ir.contains("llvm.spv.wave.any")
+    assert ir.contains("@__blood_gpu_wave_all(i8 %p)")
+    assert ir.contains("llvm.spv.wave.all")
+    assert ir.contains("@__blood_gpu_wave_perm_u32(i32 %v, i32 %a, i32 %b)")
+    assert ir.contains("@__blood_gpu_wave_permlanex16_u32(i32 %v)")
+    assert ir.contains("declare <8 x float> @__blood_gpu_wmma_f16_f32(<16 x half>, <16 x half>, <8 x float>)")
+    assert ir.contains("declare <8 x i32> @__blood_gpu_wmma_i8_i32(<4 x i32>, <4 x i32>, <8 x i32>)")
+    assert ir.contains("declare <8 x float> @__blood_gpu_wmma_bf16_f32(<16 x i16>, <16 x i16>, <8 x float>)")
     assert ir.contains("@__blood_gpu_param_u32")
+    assert ir.contains("@__blood_gpu_ld_u32_at(i64 %base, i64 %idx)")
+    assert ir.contains("@__blood_gpu_ld_u64_at(i64 %base, i64 %idx)")
+    assert ir.contains("@__blood_gpu_ld_u64_at2(i64 %base, i64 %idx)")
+    assert ir.contains("@__blood_gpu_sdot4(i32 %a, i32 %b, i32 %c)")
+    assert ir.contains("declare float @__blood_gpu_fdiv_f32(float, float)")
+    assert ir.contains("declare float @__blood_gpu_sqrt_f32(float)")
     assert !ir.contains("@malloc(") && !ir.contains("@printf(") && !ir.contains("@fflush(") && !ir.contains("thread_local")
 }
 
@@ -1628,6 +1701,19 @@ test "SPIR-V runtime unit exposes set_trap_flag and buffer pointer helpers" {
     assert ir.contains("@__blood_gpu_trap_base = hidden global i64 -1")
     assert ir.contains("@__blood_gpu_buffer_idx_ptr")
     assert ir.contains("call ptr addrspace(11) @__blood_gpu_buffer_idx_ptr")
+}
+
+test "spirv_lower_exact_math rewrites scalar f32 divide and sqrt to exact helpers" {
+    let ir = "declare float @llvm.sqrt.f32(float)\ndefine void @k() {\nentry:\n  %q = fdiv float %a, %b\n  %s = call float @llvm.sqrt.f32(float %q)\n  %u = tail call float @llvm.sqrt.f32(float %a)\n  %d = fdiv double %da, %db\n  %t = call double @llvm.sqrt.f64(double %d)\n  ret void\n}\n"
+    let out = spirv_lower_exact_math(ir)
+    assert out.contains("%q = call float @__blood_gpu_fdiv_f32(float %a, float %b)")
+    assert out.contains("%s = call float @__blood_gpu_sqrt_f32(float %q)")
+    assert out.contains("%u = call float @__blood_gpu_sqrt_f32(float %a)")
+    assert out.contains("%d = fdiv double %da, %db")
+    assert out.contains("%t = call double @llvm.sqrt.f64(double %d)")
+    assert out.contains("declare float @llvm.sqrt.f32(float)")
+    assert !out.contains(" = fdiv float ")
+    assert !out.contains("call float @llvm.sqrt.f32(")
 }
 
 test "spirv_lower_math expands overflow, saturated casts, NaN tests, and traps" {
@@ -1654,6 +1740,43 @@ test "spirv_lower_math expands vector with.overflow and unsigned compares" {
     assert out.contains("%p.o = icmp slt <8 x i32> %p.x3, zeroinitializer")
     assert out.contains("%o = or <8 x i1> %p.o, zeroinitializer")
     assert out.contains("%v = add <8 x i32> %p.v, zeroinitializer")
+}
+
+test "spirv_lower_math expands vector with.overflow with splat operands" {
+    let ir = "define void @k() {\nentry:\n  %p = call { <8 x i32>, <8 x i1> } @llvm.sadd.with.overflow.v8i32(<8 x i32> %a, <8 x i32> splat (i32 1))\n  ret void\n}\n"
+    let out = spirv_lower_math(ir)
+    assert out.contains("%p.v = add <8 x i32> %a, splat (i32 1)")
+}
+
+test "spirv_add_selection_merges marks early-return branches in a loop function" {
+    let ir = "define void @k() {\nentry:\n  %c = icmp eq i32 0, 1\n  br i1 %c, label %body, label %ret\nbody:\n  %d = icmp eq i32 0, 2\n  br i1 %d, label %ret, label %loop\nloop:\n  %e = icmp eq i32 0, 3\n  br i1 %e, label %loop, label %exit\nexit:\n  br label %ret\nret:\n  ret void\n}\n"
+    let out = spirv_add_selection_merges(ir)
+    assert std.text.count(out, "call void @llvm.spv.selection.merge.p0(ptr blockaddress(@k, %ret), i32 0)") == 2u64
+}
+
+test "spirv_fold_chained_gep folds chained addrspace(11) GEPs" {
+    let ir = "define void @k(ptr addrspace(11) %bp) {\nentry:\n  %p = getelementptr float, ptr addrspace(11) %bp, i64 %base\n  %q = getelementptr float, ptr addrspace(11) %p, i64 %lane\n  %r = load float, ptr addrspace(11) %q, align 4\n  ret void\n}\n"
+    let out = spirv_fold_chained_gep(ir)
+    assert out.contains("%__blood_gsum_")
+    assert out.contains("add i64 %base, %lane")
+    assert out.contains("getelementptr float, ptr addrspace(11) %bp, i64 %__blood_gsum_")
+    assert !out.contains("getelementptr float, ptr addrspace(11) %p")
+}
+
+test "spirv_fold_chained_gep folds addrspace(3) shared-memory byte offsets" {
+    let ir = "define void @k(i64 %idx) {\nentry:\n  %p = getelementptr i32, ptr addrspace(3) @__blood_gpu_smem, i64 %idx\n  %q = getelementptr i8, ptr addrspace(3) %p, i64 256\n  %v = load i32, ptr addrspace(3) %q, align 4\n  ret void\n}\n"
+    let out = spirv_fold_chained_gep(ir)
+    assert out.contains("add i64 %idx, 64")
+    assert out.contains("getelementptr i32, ptr addrspace(3) @__blood_gpu_smem, i64 %__blood_gsum_")
+    assert !out.contains("getelementptr i8, ptr addrspace(3) %p")
+}
+
+test "spirv_fold_chained_gep materializes constant addrspace(3) GEP expressions" {
+    let ir = "define void @k() {\nentry:\n  %v = load volatile i32, ptr addrspace(3) getelementptr inbounds nuw (i8, ptr addrspace(3) @__blood_gpu_smem, i64 1024), align 4\n  ret void\n}\n"
+    let out = spirv_fold_chained_gep(ir)
+    assert out.contains("%__blood_smem_gep_")
+    assert out.contains("getelementptr i32, ptr addrspace(3) @__blood_gpu_smem, i64 256")
+    assert !out.contains("getelementptr inbounds nuw (i8")
 }
 
 test "spirv_add_selection_merges inserts merge for three chained early returns" {

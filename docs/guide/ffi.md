@@ -52,6 +52,62 @@ pub struct Quad {
 - Apple: `ios`/`tvos`/`visionos`/`watchos` + `-arm64`/`-sim-arm64`, `maccatalyst-arm64`. SDKs: `BLOOD_IOS_SDK`, `BLOOD_XROS_SIMULATOR_SDK`, etc.
 - `--emit-header` roots `@export`s; declares `blood_thread_enter`/`leave`, `blood_last_trap_code`/`msg`, `blood_cdylib_last_trap`. `--rt-prefix NAME` renames; non-`blood` hides `staticlib` internals (unique for 2+).
 
+## GPU kernels
+
+`@gpu_kernel("k_saxpy") pub fn saxpy(x: u64, y: u64, a: f32, n: i32) { ... }` marks a top-level
+device kernel for `--target amdgcn-amd-amdhsa --cpu gfx1151` (`@gpu_kernel` without an argument
+uses the function name). Leading `u64` parameters are buffer bindings, passed as global
+(`addrspace(1)`) pointer kernel arguments and reconstructed as the base addresses the body sees;
+remaining parameters are scalar kernel arguments. The kernel returns `()`, takes no `fails` and
+is held to bare-entry rules (no `@budget`, `provide`, arena, scope, `fork`/`all`/`race`, or
+host `extern service`). Put `@overflow(wrap)` on the kernel and on every device helper it
+calls: checked arithmetic in helpers emits overflow traps that bloat GPU code and raise
+register pressure.
+
+`std.gpu` provides `tid()`, `ntid()`, `bid_x()`/`bid_y()`/`bid_z()`, `sync()`, `launch_bounds(max_threads, min_blocks)`,
+`ld_u32`/`ld_u32_at`/`ld_u32x4_at`/`ld_u32x4_at2`/`ld_u32x8_at`/`st_u32`/`st_u64`/`st_f32x4`/`ld_byte`/`ld_i32`/`st_i32`/`ld_f32`/`st_f32`/`ld_half_f32`/`st_half_f32`/`sdot4`, shared-memory
+`smem_ld_*`/`smem_st_*` (1024 u32 words per workgroup), `smem16_ld_*`/`smem16_st_*` (4096 u32 words), and `smem32_ld_*`/`smem32_st_*` (8192 u32 words), including `u64`, `half`, `u32x4`, and `f32x4`/`f32x8` access, `fdiv_f32`/`sqrt_f32`/`rsqrt_f32`/`exp2_f32`,
+`wave_sum_u32`/`wave_readlane_u32`/`wave_ballot_u32`/`wave_any`/`wave_all`/`wave_perm_u32`/`wave_permlanex16_u32`, `wmma_f16_f32`/`wmma_bf16_f32`/`wmma_i8_i32`, and `set_trap_flag(base, idx)`. A failed bounds or
+integer-overflow check writes `1u32` to element `idx` of binding `base` and returns from the
+work-item; without `set_trap_flag` the trap returns without writing. A kernel body calls `std.gpu.*` with no `needs` or `extern`
+declaration; `blood build app.main --target amdgcn-amd-amdhsa --cpu gfx1151 -o k.hsaco` links the
+`amdgpu_kernel` entries into an HSA code object.
+
+`std.gpu.wmma_f16_f32(a, b, c)`, `std.gpu.wmma_bf16_f32(a, b, c)`, and
+`std.gpu.wmma_i8_i32(a, b, c)` are the gfx11 16x16x16 matrix multiply-accumulate steps:
+`a`/`b` are `simd<f16, 16>` (or `simd<i16, 16>` bf16 bit patterns, or `simd<i32, 4>` packing
+16 i8 lanes) fragments and `c` is the `simd<f32, 8>` (or `simd<i32, 8>`) accumulator. The
+fragment layout matches the AMD WMMA instruction: lane `l` holds A row `l` (even lanes 0..14)
+or `l - 16` (odd lanes 17..31), B column `l % 16` (both halves), and output element `i` is
+`y[2*i + l/16, l%16]`. The i8 step is signed x signed with clamping. SPIR-V has no
+cooperative-matrix lowering in LLVM 22, so a SPIR-V build that calls WMMA fails with
+`gpu wmma: SPIR-V target has no cooperative-matrix lowering; build for amdgcn-amd-amdhsa`.
+
+`--target spirv-unknown-vulkan` (aliases `spirv64-unknown-vulkan` and
+`spirv1.6-unknown-vulkan1.3-compute`) emits a Vulkan compute SPIR-V module:
+`blood build app.main --target spirv-unknown-vulkan -o k.spv`. The entry
+point is the kernel symbol; buffer bindings map to descriptor set 0 binding `0..nb-1`, scalar
+arguments pack as 32-bit words in the parameter storage buffer at binding `nb`, and
+`std.gpu.launch_bounds` sets `LocalSize` (default 64,1,1). `--emit ir` writes one pruned
+`spirv.ll` with no host runtime symbols. Slices lower to StorageBuffer pointers,
+checked integer arithmetic, saturated `to_i32` casts, and NaN tests lower without host
+helpers, and `@overflow(trap)`/bounds traps use `set_trap_flag`. Every float arithmetic result
+is decorated `NoContraction` (matching Blood's host `-ffp-contract=off` semantics), and scalar
+f32 `/` and `sqrt` lower to correctly rounded f64 helpers (`Float64` capability) so drivers
+cannot substitute approximate division or inverse square root; drivers that flush subnormal
+inputs to zero (e.g. lavapipe without denormal preservation) still differ on subnormal inputs.
+Requires LLVM 22 `llc`, `llvm-link`, and `opt` with the SPIR-V backend on `PATH`.
+
+On SPIR-V targets, `simd<T, N>` vectors lower to one element per GPU lane (group width `N`, a
+power of two `<= 32`): element-wise ops become scalar ops on the thread's own lane,
+`extractelement`/`shufflevector` become subgroup lane reads (`OpGroupNonUniformShuffle`),
+`insertelement` becomes a lane select, `bitcast <N x i1> to i8` and
+`llvm.vector.reduce.or/and` become a subgroup ballot, and vector loads/stores become per-lane
+scalar accesses. Lane-local extract/insert chains (such as `std.simd` `to_array`/`from_array`
+helpers) use the thread's own lane without a subgroup read, so `std.simd` reductions, `abs`,
+`to_i32`, and `to_f32` work without a rewrite stage. `k_rms8`, `k_absmax8`, `k_q8`, and
+`k_escape8` match CPU output bit-for-bit on lavapipe.
+
 ## WebAssembly
 
 `blood build app.main --target wasm32-wasip1 -o app.wasm` (or `wasm32-unknown-unknown --emit cdylib`, adds `--export-memory`). 1 thread (`Tasks.width() == 1`, `PoolTasks` inline). WASI: `std.sys.Stdio` only. SIMD128 on (`BLOOD_CPU=-mno-simd128` off). `ld_flags`: `--allow-undefined`, `--export-memory`, `-L<dir>` (`-pthread`/`-Wl,-rpath,<dir>` native-only); linker: `BLOOD_WASM_LD`.

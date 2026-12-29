@@ -1,0 +1,127 @@
+/// Tests for GPU SIMD lane lowering (`compiler/llvm/gpu_simd.blood`).
+namespace compiler;
+
+test "gpu_simd_lower maps splat, element-wise ops, and extractelement to per-lane scalars" {
+    let ir = "define void @k(ptr %p) {\nentry:\n  %0 = insertelement <8 x i32> poison, i32 %v, i64 0\n  %1 = bitcast <8 x i32> %0 to <8 x float>\n  %2 = shufflevector <8 x float> %1, <8 x float> poison, <8 x i32> zeroinitializer\n  %3 = fmul <8 x float> %2, %2\n  %4 = extractelement <8 x float> %3, i64 0\n  %v8 = load <8 x float>, ptr %p, align 32\n  %m = fmul <8 x float> %v8, %v8\n  %5 = extractelement <8 x float> %m, i64 3\n  ret void\n}\n"
+    let out = gpu_simd_lower(ir, LlvmTarget.Spirv64Vulkan)?
+    assert out.contains("call i32 @llvm.spv.subgroup.local.invocation.id()")
+    assert out.contains("%__blood_lane = and i32 %__blood_sg, 7")
+    assert out.contains("%__blood_base = sub i32 %__blood_sg, %__blood_lane")
+    assert out.contains("%1 = bitcast i32 %0 to float")
+    assert out.contains("%2 = fadd float %1, -0.000000e+00")
+    assert out.contains("%3 = fmul float %2, %2")
+    assert out.contains("%4 = fadd float %3, -0.000000e+00")
+    assert out.contains("%m = fmul float %v8, %v8")
+    assert out.contains("%__blood_i_")
+    assert out.contains("call float @__blood_gpu_lane_read_f32(float %m, i32")
+    assert out.contains("define internal float @__blood_gpu_lane_read_f32")
+    assert out.contains("llvm.spv.wave.readlane.f32")
+    assert !out.contains("<8 x float>")
+}
+
+test "gpu_simd_lower turns mask bitcast and reduce.or into a group ballot" {
+    let ir = "define void @k() {\nentry:\n  %c = fcmp ole <8 x float> %a, splat (float 4.000000e+00)\n  %m = bitcast <8 x i1> %c to i8\n  %z = icmp eq i8 %m, 0\n  %o = call i1 @llvm.vector.reduce.or.v8i1(<8 x i1> %c)\n  ret void\n}\n"
+    let out = gpu_simd_lower(ir, LlvmTarget.Spirv64Vulkan)?
+    assert out.contains("%c = fcmp ole float %a, 4.000000e+00")
+    assert out.contains("call i8 @__blood_gpu_group_mask(i1 %c, i32 %__blood_base)")
+    assert !out.contains("vector.reduce.or")
+    assert out.contains("icmp ne i8 %__blood_gm_")
+    assert out.contains("define internal i8 @__blood_gpu_group_mask")
+    assert out.contains("llvm.spv.wave.ballot")
+}
+
+test "gpu_simd_lower scalarises vector phis and selects" {
+    let ir = "define void @k() {\nentry:\n  br label %loop\nloop:\n  %x = phi <8 x float> [ zeroinitializer, %entry ], [ %nx, %loop ]\n  %c = fcmp ogt <8 x float> %x, splat (float 1.000000e+00)\n  %s = select <8 x i1> %c, <8 x float> %x, <8 x float> zeroinitializer\n  %nx = fadd <8 x float> %s, splat (float 1.000000e+00)\n  br label %loop\n}\n"
+    let out = gpu_simd_lower(ir, LlvmTarget.Spirv64Vulkan)?
+    assert out.contains("%x = phi float [ 0.000000e+00, %entry ], [ %nx, %loop ]")
+    assert out.contains("%c = fcmp ogt float %x, 1.000000e+00")
+    assert out.contains("%s = select i1 %c, float %x, float 0.000000e+00")
+    assert out.contains("%nx = fadd float %s, 1.000000e+00")
+}
+
+test "gpu_simd_lower lowers vector loads and stores to per-lane accesses" {
+    let ir = "define void @k(ptr %p, ptr %q) {\nentry:\n  %v = load <8 x float>, ptr %p, align 32\n  %w = fadd <8 x float> %v, splat (float 1.000000e+00)\n  store <8 x float> %w, ptr %q, align 32\n  ret void\n}\n"
+    let out = gpu_simd_lower(ir, LlvmTarget.Spirv64Vulkan)?
+    assert out.contains("getelementptr float, ptr %p, i64 %__blood_lane64")
+    assert out.contains("load float, ptr %__blood_q_")
+    assert out.contains("store float %w, ptr %__blood_q_")
+    assert !out.contains("<8 x float>")
+}
+
+test "gpu_simd_lower folds the lane offset into a single-index GEP" {
+    let ir = "define void @k(ptr addrspace(11) %bp) {\nentry:\n  %p = getelementptr inbounds nuw float, ptr addrspace(11) %bp, i64 %base\n  %v = load <8 x float>, ptr addrspace(11) %p, align 4\n  ret void\n}\n"
+    let out = gpu_simd_lower(ir, LlvmTarget.Spirv64Vulkan)?
+    assert out.contains("add i64 %base, %__blood_lane64")
+    assert out.contains("getelementptr float, ptr addrspace(11) %bp, i64 %__blood_gi_")
+    assert !out.contains("getelementptr float, ptr addrspace(11) %p")
+}
+
+test "gpu_simd_lower folds the lane offset into a wrapped-array GEP" {
+    let ir = "define void @k(ptr addrspace(11) %bp) {\nentry:\n  %p = getelementptr inbounds [4294967295 x float], ptr addrspace(11) %bp, i64 0, i64 %base\n  %v = load <8 x float>, ptr addrspace(11) %p, align 4\n  ret void\n}\n"
+    let out = gpu_simd_lower(ir, LlvmTarget.Spirv64Vulkan)?
+    assert out.contains("add i64 %base, %__blood_lane64")
+    assert out.contains("getelementptr [4294967295 x float], ptr addrspace(11) %bp, i64 0, i64 %__blood_gi_")
+    assert !out.contains("getelementptr float, ptr addrspace(11) %p")
+}
+
+test "gpu_simd_lower lowers a dynamic extractelement spill cell to a lane read" {
+    let ir = "define void @k(ptr %p) {\nentry:\n  %slot = alloca [2 x <4 x float>], align 16\n  %v = load <8 x float>, ptr %p, align 32\n  store <8 x float> %v, ptr %slot, align 16\n  %gep = getelementptr inbounds float, ptr %slot, i64 %idx\n  %r = load float, ptr %gep, align 4\n  ret void\n}\n"
+    let out = gpu_simd_lower(ir, LlvmTarget.Spirv64Vulkan)?
+    assert out.contains("call float @__blood_gpu_lane_read_f32(float %v, i32")
+    assert !out.contains("<4 x float>")
+    assert !out.contains("alloca")
+}
+
+test "gpu_simd_lower uses a loop-carried phi for a slot stored in a loop" {
+    let ir = "define void @k(ptr %p) {\nentry:\n  %slot = alloca [2 x <4 x float>], align 16\n  store <8 x float> zeroinitializer, ptr %slot, align 16\n  br label %loop\nloop:\n  %v = phi <8 x float> [ zeroinitializer, %entry ], [ %nv, %body ]\n  %c = icmp ult i32 %it, 10\n  br i1 %c, label %body, label %exit\nbody:\n  %nv = fadd <8 x float> %v, splat (float 1.000000e+00)\n  store <8 x float> %nv, ptr %slot, align 16\n  br label %loop\nexit:\n  %gep = getelementptr inbounds float, ptr %slot, i64 %idx\n  %r = load float, ptr %gep, align 4\n  ret void\n}\n"
+    let out = gpu_simd_lower(ir, LlvmTarget.Spirv64Vulkan)?
+    assert out.contains("call float @__blood_gpu_lane_read_f32(float %v, i32")
+    assert !out.contains("call float @__blood_gpu_lane_read_f32(float %nv, i32")
+}
+
+test "gpu_simd_lower lowers lane-local extract/insert to the thread's own lane" {
+    let ir = "define void @k(ptr %p, ptr %q) {\nentry:\n  %v = load <8 x float>, ptr %p, align 32\n  %x0 = extractelement <8 x float> %v, i32 0\n  %y0 = call float @llvm.fabs.f32(float %x0)\n  %r0 = insertelement <8 x float> undef, float %y0, i32 0\n  %x1 = extractelement <8 x float> %v, i32 1\n  %y1 = call float @llvm.fabs.f32(float %x1)\n  %r1 = insertelement <8 x float> %r0, float %y1, i32 1\n  store <8 x float> %r1, ptr %q, align 32\n  ret void\n}\n"
+    let out = gpu_simd_lower(ir, LlvmTarget.Spirv64Vulkan)?
+    assert !out.contains("call float @__blood_gpu_lane_read_f32(float %v")
+    assert out.contains("%x0 = fadd float %v, -0.000000e+00")
+    assert out.contains("%x1 = fadd float %v, -0.000000e+00")
+}
+
+test "gs_lane_local_extracts marks fptosi lane-local pattern" {
+    let body: Vec<str> = ["define void @k() {", "entry:", "  %x0 = extractelement <8 x float> %v, i32 0", "  %y0 = call i32 @llvm.fptosi.sat.i32.f32(float %x0)", "  %r0 = insertelement <8 x i32> undef, i32 %y0, i32 0", "  ret void", "}"]
+    let marks = gs_lane_local_extracts(body)
+    assert marks.contains(2u64)
+}
+
+test "gs_lane_local_extracts ignores dead scalar uses" {
+    let body: Vec<str> = ["define void @k() {", "entry:", "  %x0 = extractelement <8 x i32> %v, i32 0", "  %dead = sitofp i32 %x0 to float", "  %r0 = insertelement <8 x i32> poison, i32 %x0, i32 0", "  ret void", "}"]
+    let marks = gs_lane_local_extracts(body)
+    assert marks.contains(2u64)
+}
+
+test "gpu_simd_lower lowers integer vector.reduce.add to lane reads and adds" {
+    let ir = "define void @k() {\nentry:\n  %s = call i32 @llvm.vector.reduce.add.v8i32(<8 x i32> %v)\n  ret void\n}\n"
+    let out = gpu_simd_lower(ir, LlvmTarget.Spirv64Vulkan)?
+    assert out.contains("call i32 @__blood_gpu_lane_read_i32(i32 %v, i32 %__blood_base)")
+    assert out.contains("add i32 %__blood_base, 7")
+    assert out.contains("%s = add i32")
+    assert !out.contains("vector.reduce.add")
+}
+
+test "gpu_simd_lower strips ABI roundtrip bitcasts before width scan" {
+    let ir = "define void @k(ptr %p, ptr %q) {\nentry:\n  %v = load <4 x i32>, ptr %p, align 16\n  %0 = bitcast <4 x i32> %v to <2 x i64>\n  %1 = bitcast <2 x i64> %0 to <4 x i32>\n  %e = extractelement <4 x i32> %1, i64 0\n  store i32 %e, ptr %q, align 4\n  ret void\n}\n"
+    let out = gpu_simd_lower(ir, LlvmTarget.Spirv64Vulkan)?
+    assert !out.contains("<2 x i64>")
+    assert !out.contains("bitcast <4 x i32>")
+    assert out.contains("call i32 @__blood_gpu_lane_read_i32(i32 %v, i32")
+}
+
+test "gpu_simd_lower emits AMDGCN lane reads and ballot" {
+    let ir = "define void @k() {\nentry:\n  %v = load <8 x float>, ptr %p, align 32\n  %e = extractelement <8 x float> %v, i64 1\n  %c = fcmp ogt <8 x float> %v, splat (float 0.000000e+00)\n  %m = bitcast <8 x i1> %c to i8\n  ret void\n}\n"
+    let out = gpu_simd_lower(ir, LlvmTarget.AmdgcnAmdhsa)?
+    assert out.contains("call i32 @llvm.amdgcn.mbcnt.lo(i32 -1, i32 0)")
+    assert out.contains("call float @__blood_gpu_lane_read_f32(float %v, i32")
+    assert out.contains("define internal i8 @__blood_gpu_group_mask")
+    assert out.contains("llvm.amdgcn.ballot.i64")
+    assert out.contains("llvm.amdgcn.ds.bpermute")
+}

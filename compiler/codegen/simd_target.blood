@@ -1364,6 +1364,10 @@ priv fn target_has_f16_fma(target: LlvmTarget, attrs: TargetCpuAttrs, width_byte
         let wb = if width_bytes < 16u64 { 16u64 } else { width_bytes }
         return !st.soft_float && st.avx512f && st.avx512bw && st.avx512fp16 && x86_width_ok(st, wb)
     }
+    if target_is_amdgcn(target) {
+        // AMDGPU gfx9+ has packed f16 FMA (`v_pk_fma_f16`); LLVM lowers `llvm.fma.v2f16` to it.
+        return true
+    }
     if !target_is_arm64(target) { return false }
     let (raw_cpu, mods) = arm_split_spec(attrs.cpu.trim())
     let cpu = arm_canonical_cpu(raw_cpu)

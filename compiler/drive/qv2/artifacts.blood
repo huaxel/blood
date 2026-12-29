@@ -1871,6 +1871,15 @@ priv fn spirv_opt_ir(ir_dir: str, triple: str) -> Result<str, str> needs { std.o
     names.sort()
     let kernel_list = std.text.join(names, ",")
     let public_list = "${kernel_list},__blood_gpu_trap"
+    for shard in shards {
+        let shard_text: str = try { std.sys.Fs.read_text(shard)? } catch {
+            std.sys.IoError { .. } => return Result.Err("cannot read SPIR-V shard ${shard}"),
+            std.Malformed { .. } => return Result.Err("SPIR-V shard is not valid UTF-8: ${shard}"),
+        }
+        if spirv_uses_wmma(shard_text) {
+            return Result.Err("gpu wmma: SPIR-V target has no cooperative-matrix lowering; build for amdgcn-amd-amdhsa")
+        }
+    }
     let all_ll = std.path.join(ir_dir, "spirv-all.ll")
     let opt_ll = std.path.join(ir_dir, "spirv-opt.ll")
     let link_argv: Vec<str> = ["llvm-link", "-S"]
@@ -1881,11 +1890,58 @@ priv fn spirv_opt_ir(ir_dir: str, triple: str) -> Result<str, str> needs { std.o
         Result.Ok(()) => ()
         Result.Err(text) => return Result.Err(text),
     }
+    let all_text: str = try { std.sys.Fs.read_text(all_ll)? } catch {
+        std.sys.IoError { .. } => return Result.Err("cannot read linked SPIR-V IR ${all_ll}"),
+        std.Malformed { .. } => return Result.Err("linked SPIR-V IR is not valid UTF-8: ${all_ll}"),
+    }
+    if spirv_uses_wmma(all_text) {
+        return Result.Err("gpu wmma: SPIR-V target has no cooperative-matrix lowering; build for amdgcn-amd-amdhsa")
+    }
+    let simd_target = match compiler.target_from_triple(triple) {
+        Option.Some(t) => t,
+        Option.None => return Result.Err("SPIR-V build has an unknown target triple $triple"),
+    }
+    // Inline std.simd helpers first, then lower simd<T, N> to per-lane scalars before
+    // InstCombine can fold a per-thread splat's reduce/extract into a scalar.
+    let inl_ll = std.path.join(ir_dir, "spirv-inlined.ll")
+    let inl_argv: Vec<str> = [
+        "opt", "-S",
+        "-passes=internalize,globaldce,always-inline,inline,globaldce",
+        "-inline-threshold=1000000",
+        "-internalize-public-api-list=${public_list}",
+        all_ll, "-o", inl_ll.clone(),
+    ]
+    match spirv_run(move inl_argv, "opt") {
+        Result.Ok(()) => ()
+        Result.Err(text) => return Result.Err(text),
+    }
+    let sroa_ll = std.path.join(ir_dir, "spirv-sroa.ll")
+    let sroa_argv: Vec<str> = [
+        "opt", "-S",
+        "-passes=function(sroa),function(slp-vectorizer)",
+        inl_ll, "-o", sroa_ll.clone(),
+    ]
+    match spirv_run(move sroa_argv, "opt") {
+        Result.Ok(()) => ()
+        Result.Err(text) => return Result.Err(text),
+    }
+    let inl_text: str = try { std.sys.Fs.read_text(sroa_ll)? } catch {
+        std.sys.IoError { .. } => return Result.Err("cannot read SROA SPIR-V IR ${sroa_ll}"),
+        std.Malformed { .. } => return Result.Err("SROA SPIR-V IR is not valid UTF-8: ${sroa_ll}"),
+    }
+    let simd_text = match compiler.gpu_simd_lower(inl_text, simd_target) {
+        Result.Ok(text) => text,
+        Result.Err(e) => return Result.Err(e.reason),
+    }
+    let simd_ll = std.path.join(ir_dir, "spirv-simd.ll")
+    try { std.sys.write_text(simd_ll, simd_text)? } catch {
+        std.sys.IoError { .. } => return Result.Err("cannot write SIMD-lowered SPIR-V IR ${simd_ll}"),
+    }
     let opt_argv: Vec<str> = [
         "opt", "-S",
-        "-passes=internalize,globaldce,default<O2>,globaldce",
+        "-passes=default<O2>,globaldce",
         "-internalize-public-api-list=${public_list}",
-        all_ll, "-o", opt_ll.clone(),
+        simd_ll, "-o", opt_ll.clone(),
     ]
     match spirv_run(move opt_argv, "opt") {
         Result.Ok(()) => ()
@@ -1914,12 +1970,27 @@ priv fn spirv_opt_ir(ir_dir: str, triple: str) -> Result<str, str> needs { std.o
         std.sys.IoError { .. } => return Result.Err("cannot read merged SPIR-V IR ${merged_ll}"),
         std.Malformed { .. } => return Result.Err("merged SPIR-V IR is not valid UTF-8: ${merged_ll}"),
     }
-    let final_ir = compiler.spirv_add_selection_merges(merged)
+    let merged_fixed = compiler.spirv_fix_slice_pair_gep(merged)
+    let merged_gep = compiler.spirv_fold_chained_gep(merged_fixed)
+    let merged_ir = compiler.spirv_add_selection_merges(merged_gep)
+    let final_ir = compiler.spirv_lower_exact_math(merged_ir)
+    if spirv_uses_wmma(final_ir) {
+        return Result.Err("gpu wmma: SPIR-V target has no cooperative-matrix lowering; build for amdgcn-amd-amdhsa")
+    }
     let final_ll = std.path.join(ir_dir, "spirv-kernel.ll")
     try { std.sys.write_text(final_ll, final_ir)? } catch {
         std.sys.IoError { .. } => return Result.Err("cannot write final SPIR-V IR ${final_ll}"),
     }
     Result.Ok(final_ll)
+}
+
+/// Whether `ir` calls a WMMA runtime helper (LLVM 22's SPIR-V backend has no cooperative-matrix
+/// lowering, so the SPIR-V build refuses it with a clear diagnostic).
+priv fn spirv_uses_wmma(ir: str) -> bool {
+    for line in ir.split("\n") {
+        if line.contains("call ") && line.contains("@__blood_gpu_wmma_") { return true }
+    }
+    false
 }
 
 /// Lower a pruned SPIR-V IR module to a Vulkan SPIR-V object with LLVM 22 `llc`.
@@ -1932,17 +2003,152 @@ priv fn spirv_compile_ir(ir_dir: str, triple: str, out: str) -> Result<(), str> 
         std.os.Errno { .. } => return Result.Err("cannot create the directory for $out"),
     }
     let llc_argv: Vec<str> = [
-        "llc", "-O2", "-disable-lsr", "-filetype=obj",
+        "llc", "-O2", "-disable-lsr", "-disable-machine-cse", "-filetype=obj",
         "-mtriple=${triple}",
         opt_ll, "-o", out.clone(),
     ]
     match spirv_run(move llc_argv, "llc") {
         Result.Ok(()) => match spirv_fix_barrier_semantics(out) {
-            Result.Ok(()) => spirv_ensure_variable_pointers(out),
+            Result.Ok(()) => match spirv_ensure_variable_pointers(out) {
+                Result.Ok(()) => match spirv_mark_no_contraction(out) {
+                    Result.Ok(()) => spirv_strip_linkage(out),
+                    Result.Err(text) => Result.Err(text),
+                },
+                Result.Err(text) => Result.Err(text),
+            },
             Result.Err(text) => Result.Err(text),
         },
         Result.Err(text) => Result.Err(text),
     }
+}
+
+/// LLVM 22's SPIR-V backend lowers `llvm.fshl` to an exported `spirv.llvm_fshl_i32` helper
+/// with `LinkageAttributes`, which forces `OpCapability Linkage` and fails Vulkan validation.
+/// Drop those decorations and the Linkage capability; a shader module's functions are internal.
+priv fn spirv_strip_linkage(path: str) -> Result<(), str> needs { std.sys.Fs } {
+    let raw: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => return Result.Err("cannot read SPIR-V output $path"),
+    }
+    if raw.len() < 20u64 || raw.len() % 4u64 != 0u64 {
+        return Result.Err("SPIR-V output $path is not a word-aligned module")
+    }
+    let n = raw.len() / 4u64
+    let words: Vec<u32> = Vec.with_capacity(n)
+    let i = 0u64
+    while i < n {
+        let b = i * 4u64
+        words.push(raw[b].to_u32() | (raw[b + 1u64].to_u32() << 8) | (raw[b + 2u64].to_u32() << 16) | (raw[b + 3u64].to_u32() << 24))
+        i += 1u64
+    }
+    if words[0] != 0x07230203u32 { return Result.Err("SPIR-V output $path has a bad magic word") }
+    let has_linkage = false
+    let at = 5u64
+    while at < words.len() {
+        let wc = (words[at] >> 16).to_u64()
+        let op = words[at] & 0xFFFFu32
+        if wc == 0u64 || at + wc > words.len() {
+            return Result.Err("SPIR-V output $path has a truncated instruction")
+        }
+        if op == 71u32 && wc >= 3u64 && words[at + 2u64] == 41u32 { has_linkage = true }
+        at += wc
+    }
+    if !has_linkage { return Result.Ok(()) }
+    let out: Vec<u32> = Vec.with_capacity(words.len())
+    let h = 0u64
+    while h < 5u64 {
+        out.push(words[h])
+        h += 1u64
+    }
+    at = 5u64
+    while at < words.len() {
+        let wc = (words[at] >> 16).to_u64()
+        let op = words[at] & 0xFFFFu32
+        if wc == 0u64 || at + wc > words.len() {
+            return Result.Err("SPIR-V output $path has a truncated instruction")
+        }
+        let drop = (op == 71u32 && wc >= 3u64 && words[at + 2u64] == 41u32)
+            || (op == 17u32 && wc >= 2u64 && words[at + 1u64] == 5u32)
+        if !drop {
+            let k = 0u64
+            while k < wc {
+                out.push(words[at + k])
+                k += 1u64
+            }
+        }
+        at += wc
+    }
+    let bytes: Vec<u8> = Vec.with_capacity(out.len() * 4u64)
+    for w in out {
+        bytes.push((w & 0xFFu32).to_u8())
+        bytes.push(((w >> 8) & 0xFFu32).to_u8())
+        bytes.push(((w >> 16) & 0xFFu32).to_u8())
+        bytes.push(((w >> 24) & 0xFFu32).to_u8())
+    }
+    try { std.sys.Fs.write_atomic(path, bytes.view_of())? } catch {
+        std.sys.IoError { .. } => return Result.Err("cannot write SPIR-V output $path"),
+    }
+    Result.Ok(())
+}
+
+/// Mark every float arithmetic result with `NoContraction` so Vulkan drivers do not contract or
+/// reassociate Blood's IEEE float operations. LLVM 22's SPIR-V backend never emits it.
+priv fn spirv_mark_no_contraction(path: str) -> Result<(), str> needs { std.sys.Fs } {
+    let raw: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => return Result.Err("cannot read SPIR-V output $path"),
+    }
+    if raw.len() < 20u64 || raw.len() % 4u64 != 0u64 {
+        return Result.Err("SPIR-V output $path is not a word-aligned module")
+    }
+    let n = raw.len() / 4u64
+    let words: Vec<u32> = Vec.with_capacity(n)
+    let i = 0u64
+    while i < n {
+        let b = i * 4u64
+        words.push(raw[b].to_u32() | (raw[b + 1u64].to_u32() << 8) | (raw[b + 2u64].to_u32() << 16) | (raw[b + 3u64].to_u32() << 24))
+        i += 1u64
+    }
+    if words[0] != 0x07230203u32 { return Result.Err("SPIR-V output $path has a bad magic word") }
+    let ids: Vec<u32> = Vec.new()
+    let insert_at = words.len()
+    let at = 5u64
+    while at < words.len() {
+        let wc = (words[at] >> 16).to_u64()
+        let op = words[at] & 0xFFFFu32
+        if wc == 0u64 || at + wc > words.len() {
+            return Result.Err("SPIR-V output $path has a truncated instruction")
+        }
+        if (op == 127u32 || op == 129u32 || op == 131u32 || op == 133u32 || op == 136u32 || op == 140u32 || op == 141u32) && wc >= 3u64 {
+            ids.push(words[at + 2u64])
+        }
+        if insert_at == words.len() && op >= 19u32 && op <= 39u32 { insert_at = at }
+        at += wc
+    }
+    if ids.len() == 0u64 { return Result.Ok(()) }
+    if insert_at == words.len() { return Result.Err("SPIR-V output $path has no type section") }
+    let out: Vec<u32> = Vec.with_capacity(words.len() + ids.len() * 3u64)
+    let j = 0u64
+    while j < words.len() {
+        if j == insert_at {
+            for id in ids {
+                out.push((3u32 << 16) | 71u32)
+                out.push(id)
+                out.push(42u32)
+            }
+        }
+        out.push(words[j])
+        j += 1u64
+    }
+    let bytes: Vec<u8> = Vec.with_capacity(out.len() * 4u64)
+    for w in out {
+        bytes.push((w & 0xFFu32).to_u8())
+        bytes.push(((w >> 8) & 0xFFu32).to_u8())
+        bytes.push(((w >> 16) & 0xFFu32).to_u8())
+        bytes.push(((w >> 24) & 0xFFu32).to_u8())
+    }
+    try { std.sys.Fs.write_atomic(path, bytes.view_of())? } catch {
+        std.sys.IoError { .. } => return Result.Err("cannot write SPIR-V output $path"),
+    }
+    Result.Ok(())
 }
 
 /// Ensure `OpCapability VariablePointers` is present so logical SPIR-V accepts pointer OpPhi.
@@ -1963,7 +2169,7 @@ priv fn spirv_ensure_variable_pointers(path: str) -> Result<(), str> needs { std
     }
     if words[0] != 0x07230203u32 { return Result.Err("SPIR-V output $path has a bad magic word") }
     let has = false
-    let model_at = words.len()
+    let cap_end = 5u64
     let at = 5u64
     while at < words.len() {
         let wc = (words[at] >> 16).to_u64()
@@ -1971,15 +2177,17 @@ priv fn spirv_ensure_variable_pointers(path: str) -> Result<(), str> needs { std
         if wc == 0u64 || at + wc > words.len() {
             return Result.Err("SPIR-V output $path has a truncated instruction")
         }
-        if op == 17u32 && wc >= 2u64 && words[at + 1u64] == 4442u32 { has = true }
-        if op == 14u32 && model_at == words.len() { model_at = at }
+        if op == 17u32 && wc >= 2u64 {
+            if words[at + 1u64] == 4442u32 { has = true }
+            if at == cap_end { cap_end = at + wc }
+        }
         at += wc
     }
-    if has || model_at == words.len() { return Result.Ok(()) }
+    if has || cap_end == 5u64 { return Result.Ok(()) }
     let out: Vec<u32> = Vec.with_capacity(words.len() + 2u64)
     let j = 0u64
     while j < words.len() {
-        if j == model_at {
+        if j == cap_end {
             out.push((2u32 << 16) | 17u32)
             out.push(4442u32)
         }
