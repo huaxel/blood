@@ -681,6 +681,13 @@ test "qv2_host_roots narrows multi-decl .blood build targets to a single fn main
     }
 }
 
+test "spirv_wmma_rejection names the SPIR-V WMMA limitation" {
+    let hit = "define void @k() {\nentry:\n  %r = call <8 x i32> @__blood_gpu_wmma_i8_i32(<4 x i32> %a, <4 x i32> %b, <8 x i32> %c)\n  ret void\n}\n"
+    let msg = spirv_wmma_rejection(hit) ?? ""
+    assert msg == "gpu wmma: SPIR-V target has no cooperative-matrix lowering; build for amdgcn-amd-amdhsa"
+    assert spirv_wmma_rejection("define void @k() {\nentry:\n  %r = call i32 @__blood_gpu_wave_sum_u32(i32 0)\n  ret void\n}\n") is .None
+}
+
 test "qv2_plan_thinlto_cache_dir enables shared host cache for Wasm Release ThinLTO" {
     if std.os.target() is .Windows | .Wasm { return }
     provide { std.os.Libc } {

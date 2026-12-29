@@ -1877,8 +1877,8 @@ priv fn spirv_opt_ir(ir_dir: str, triple: str) -> Result<str, str> needs { std.o
             std.sys.IoError { .. } => return Result.Err("cannot read SPIR-V shard ${shard}"),
             std.Malformed { .. } => return Result.Err("SPIR-V shard is not valid UTF-8: ${shard}"),
         }
-        if spirv_uses_wmma(shard_text) {
-            return Result.Err("gpu wmma: SPIR-V target has no cooperative-matrix lowering; build for amdgcn-amd-amdhsa")
+        if spirv_wmma_rejection(shard_text) is .Some(msg) {
+            return Result.Err(msg)
         }
     }
     let all_ll = std.path.join(ir_dir, "spirv-all.ll")
@@ -1895,8 +1895,8 @@ priv fn spirv_opt_ir(ir_dir: str, triple: str) -> Result<str, str> needs { std.o
         std.sys.IoError { .. } => return Result.Err("cannot read linked SPIR-V IR ${all_ll}"),
         std.Malformed { .. } => return Result.Err("linked SPIR-V IR is not valid UTF-8: ${all_ll}"),
     }
-    if spirv_uses_wmma(all_text) {
-        return Result.Err("gpu wmma: SPIR-V target has no cooperative-matrix lowering; build for amdgcn-amd-amdhsa")
+    if spirv_wmma_rejection(all_text) is .Some(msg) {
+        return Result.Err(msg)
     }
     let simd_target = match compiler.target_from_triple(triple) {
         Option.Some(t) => t,
@@ -1980,14 +1980,22 @@ priv fn spirv_opt_ir(ir_dir: str, triple: str) -> Result<str, str> needs { std.o
     let merged_gep = compiler.spirv_fold_chained_gep(merged_fixed)
     let merged_ir = compiler.spirv_add_selection_merges(merged_gep)
     let final_ir = compiler.spirv_lower_exact_math(merged_ir)
-    if spirv_uses_wmma(final_ir) {
-        return Result.Err("gpu wmma: SPIR-V target has no cooperative-matrix lowering; build for amdgcn-amd-amdhsa")
+    if spirv_wmma_rejection(final_ir) is .Some(msg) {
+        return Result.Err(msg)
     }
     let final_ll = std.path.join(ir_dir, "spirv-kernel.ll")
     try { std.sys.write_text(final_ll, final_ir)? } catch {
         std.sys.IoError { .. } => return Result.Err("cannot write final SPIR-V IR ${final_ll}"),
     }
     Result.Ok(final_ll)
+}
+
+/// The refusal message when `ir` calls a WMMA runtime helper, otherwise `None`.
+priv fn spirv_wmma_rejection(ir: str) -> Option<str> {
+    if spirv_uses_wmma(ir) {
+        return Option.Some("gpu wmma: SPIR-V target has no cooperative-matrix lowering; build for amdgcn-amd-amdhsa")
+    }
+    Option.None
 }
 
 /// Whether `ir` calls a WMMA runtime helper (LLVM 22's SPIR-V backend has no cooperative-matrix
