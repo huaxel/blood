@@ -506,8 +506,10 @@ pub fn saxpy(x: u64, y: u64, a: f32, n: i32) {
 top-level device kernel on `--target amdgcn-amd-amdhsa --cpu gfx1151`. Leading `u64` parameters
 are buffer bindings (global `addrspace(1)` pointers); trailing scalar parameters are kernel
 arguments. Kernels return `()`, cannot declare `fails`, and follow the bare-entry rules (no
-`@budget`, `provide`, arena, task scopes, or host `extern service`). Annotate the kernel and
-its device helpers with `@overflow(wrap)`; checked arithmetic in helpers bloats GPU code. `std.gpu` exposes the
+`@budget`, `provide`, arena, task scopes, or host `extern service`). A package containing
+`@kernel`/`@device` must declare `ffi: Ffi {}` in `package.blood` (GPU device intrinsics are
+FFI-gated). Annotate the kernel and its device helpers with `@overflow(wrap)`; checked
+arithmetic in helpers bloats GPU code. `std.gpu` exposes the
 portable device surface: `tid`, `ntid`, `bid_x`/`bid_y`/`bid_z`, `sync`, `launch_bounds`,
 global `ld_*`/`st_*` (including byte-addressed `ld_u32_at`, vector `ld_u32x4_at`/`ld_u32x4_at2`/`ld_u32x8_at`, `st_u64`/`st_f32x4`, `st_half_f32`, and `sdot4`), shared-memory `smem_ld_*`/`smem_st_*` (4 KiB), `smem16_ld_*`/`smem16_st_*` (16 KiB), and `smem32_ld_*`/`smem32_st_*` (32 KiB, with `u64`/`half`/`u32x4`/`f32x4`/`f32x8` access), `fdiv_f32`/`sqrt_f32`/`rsqrt_f32`/`exp2_f32`,
 `wave_sum_u32`/`wave_readlane_u32`/`wave_ballot_u32`/`wave_any`/`wave_all`/`wave_perm_u32`/`wave_permlanex16_u32`, `wmma_f16_f32`/`wmma_bf16_f32`/`wmma_i8_i32`, and `set_trap_flag(base, idx)` to record a failed

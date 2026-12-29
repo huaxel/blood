@@ -62,7 +62,8 @@ remaining parameters are scalar kernel arguments. The kernel returns `()`, takes
 is held to bare-entry rules (no `@budget`, `provide`, arena, scope, `fork`/`all`/`race`, or
 host `extern service`). Put `@overflow(wrap)` on the kernel and on every device helper it
 calls: checked arithmetic in helpers emits overflow traps that bloat GPU code and raise
-register pressure.
+register pressure. Kernel packages must declare `ffi: Ffi {}` in `package.blood`; `@kernel` and
+`@device` are rejected without it.
 
 `std.gpu` provides `tid()`, `ntid()`, `bid_x()`/`bid_y()`/`bid_z()`, `sync()`, `launch_bounds(max_threads, min_blocks)`,
 `ld_u32`/`ld_u32_at`/`ld_u32x4_at`/`ld_u32x4_at2`/`ld_u32x8_at`/`st_u32`/`st_u64`/`st_f32x4`/`ld_byte`/`ld_i32`/`st_i32`/`ld_f32`/`st_f32`/`ld_half_f32`/`st_half_f32`/`sdot4`, shared-memory

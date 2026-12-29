@@ -31,6 +31,8 @@ The compiler reads every target from `TARGET_PROFILES` in
 | `amdgcn-amdhsa` | `amdgcn-amd-amdhsa` | `exe`, `ir` | AMDGCN GPU code object / HSACO; `@kernel` + `std.gpu` (wave ops, gfx11 f16/bf16/i8 WMMA); pick the GPU with `--cpu` (e.g. `gfx1151`); needs ROCm Clang and `ld.lld` |
 | `spirv-vulkan` | `spirv-unknown-vulkan` | `exe`, `ir` | Vulkan SPIR-V compute module (also accepts `spirv64-unknown-vulkan` and `spirv1.6-unknown-vulkan1.3-compute`); `@kernel` + `std.gpu`; slices, checked arithmetic/casts/NaN lowered, `simd<T, N>` lane lowering, device traps via `std.gpu.set_trap_flag`; WMMA fails closed (no cooperative-matrix lowering); float ops marked `NoContraction`, f32 `/` and `sqrt` lowered to exact f64 helpers (`Float64` capability); needs LLVM 22 `llc`, `llvm-link`, and `opt` plus `spirv-val` on `PATH` |
 
+GPU kernel packages must declare `ffi: Ffi {}` in `package.blood`; `@kernel` and `@device` are rejected in packages without it.
+
 ## Other accepted spellings
 
 - **WebAssembly aliases:** `wasm32` maps to `wasm32-unknown-unknown`; `wasi` and `wasip1` map to `wasm32-wasip1`.
