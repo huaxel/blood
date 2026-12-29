@@ -554,7 +554,7 @@ priv fn lp_inspect_link_input_bytes(
             }
         }
         compiler.ObjFormat.Spv => {
-            return b.len() >= 4 && b[0] == 0x03 && b[1] == 0x02 && b[2] == 0x23 && b[3] == 0x07
+            return if b.len() >= 4 && b[0] == 0x03 && b[1] == 0x02 && b[2] == 0x23 && b[3] == 0x07 { .Clean } else { .Reject }
         }
         compiler.ObjFormat.Wasm => {
             if std.bytes.starts_with(b, [0x00u8, 0x61u8, 0x73u8, 0x6du8]) { return .Clean }
