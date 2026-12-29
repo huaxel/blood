@@ -56,6 +56,16 @@ priv fn provide_is_local_needs_free_export(env: Env) -> bool {
         && needs.len() == 0
 }
 
+/// GPU declarations and calls need the platform realm or a local, non-external FFI package.
+pub fn gpu_pkg_allowed(env: Env) -> bool {
+    provide_platform_home(env) || (env.pkg is .Some(pkg) && (!(pkg.trust is .User) || (pkg.allow_ffi && !pkg.is_external)))
+}
+
+/// Whether the definition being checked is a GPU kernel or device function.
+pub fn in_gpu_device_fn(env: Env) -> bool {
+    env.d.kind is blood.DefKind.Fn { func } && (func.kernel is .Some(_) || func.device)
+}
+
 /// A local FFI package's needs-free @kernel is an NVPTX root with no host caller.
 pub fn provide_is_kernel_root(env: Env) -> bool {
     if !(env.subject_kind is SubjectKind.TopFn) { return false }

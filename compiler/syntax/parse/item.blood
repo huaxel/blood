@@ -272,7 +272,47 @@ priv fn item_fn(mut c: ParseCursor, mut tree: Surface, move name: str, lo: u32, 
             Option.None => Option.Some(item_symbol(mut c, mut tree, variadic_from, ptr_params)?)
         }
     } else { Option.None }
-    let intrinsic: Option<str> = if !is_extern && at_punct(c, Punct.Assign) { Option.Some(item_intrinsic(mut c, mut tree)?) } else { Option.None }
+    let ptx_literal = !is_extern && at_punct(c, Punct.Assign) && next_kind(c) is Tok.Quoted
+    let intrinsic: Option<str> = if ptx_literal {
+        expect_punct(mut c, Punct.Assign)?
+        let t = take_token(mut c)
+        let asm_text = item_ptx_raw_literal(t)?
+        item_end(mut c, "a separator after a PTX literal declaration")?
+        let imm_mask: u32 = 0u32
+        let param_names: Vec<str> = Vec.new()
+        for index in 0..params.len() {
+            param_names.push(params[index].name.clone())
+            let marked = false
+            let attrs: Vec<SurfaceAttr> = Vec.new()
+            let old_attrs = params[index].attrs.clone()
+            for a in old_attrs {
+                if a.path == "imm" {
+                    if a.args.len() != 0 || marked {
+                        fail parse_gap(a.span.lo, "@imm takes no arguments and marks a parameter once")
+                    }
+                    if index >= 32 {
+                        fail parse_gap(a.span.lo, "@imm marks one of a PTX literal function's first 32 parameters")
+                    }
+                    marked = true
+                    imm_mask = imm_mask | (1u32 << index.to_u32())
+                } else {
+                    attrs.push(a.clone())
+                }
+            }
+            params[index].attrs = attrs
+        }
+        if params.len() > 32 {
+            fail parse_gap(params[32].span.lo, "a PTX literal function takes at most 32 parameters")
+        }
+        let constraints = compiler.ptx_infer_meta_encode(imm_mask, param_names)
+        Option.Some(compiler.ptx_spec_encode(compiler.PtxSpec {
+            asm_text, constraints, sideeffect: true, infer: true,
+        }))
+    } else if !is_extern && at_punct(c, Punct.Assign) {
+        Option.Some(item_intrinsic(mut c)?)
+    } else {
+        Option.None
+    }
     if intrinsic is Option.Some {
         for p in params {
             if p.default is Option.Some { fail parse_gap(p.span.lo, "an `@intrinsic` function cannot have default parameter values") }
@@ -316,113 +356,81 @@ pub fn c_symbol_ok(s: str) -> bool {
     true
 }
 
-/// Printed PTX strings escape a literal dollar as `\$`. Normalize that two-byte spelling to
-/// Blood's ordinary `$$` spelling before the shared string decoder runs. An even backslash run
-/// still ends in an interpolation hole and is rejected by `string_parts`; raw strings stay raw.
-priv fn item_ptx_token_text(t: LexToken) -> str {
-    let s = t.text
-    if raw_string_quote(s, 0) != 0 { return s.clone() }
-    let out: str = ""
-    let chunk: u64 = 0
-    let i: u64 = 0
-    while i < s.len {
-        if s.byte(i) != '\\' { i += 1; continue }
-        let start = i
-        while i < s.len && s.byte(i) == '\\' { i += 1 }
-        if i < s.len && s.byte(i) == '$' && ((i - start) & 1u64) == 1u64 {
-            out.push(s[chunk..i - 1])
-            out.push("$$$$")
-            i += 1
-            chunk = i
+/// PTX strings have a deliberately small escape set. Their `$` bytes are always assembly text,
+/// never Blood interpolation, so mask them only in the scanner's copy and decode raw ranges from
+/// the original token. This preserves `$$`, `$name`, and `${...}` byte for byte while reusing the
+/// ordinary string escapes and triple-quoted opener/closing-indentation semantics.
+priv fn item_ptx_raw_literal(t: LexToken) -> str fails { Rejected } {
+    if !(t.kind is Tok.Quoted) { fail parse_gap(t.span.lo, "expected a PTX string literal") }
+    let raw_quote = raw_string_quote(t.text, 0)
+    if raw_quote != 0 && raw_quote + 2u64 < t.text.len()
+        && t.text.byte(raw_quote + 1u64) == '"' && t.text.byte(raw_quote + 2u64) == '"'
+    {
+        let hashes = raw_quote - 1u64
+        if t.text.len() < raw_quote + 6u64 + hashes { fail parse_gap(t.span.lo, "unterminated raw triple-quoted PTX string") }
+        let content_hi = t.text.len() - 3u64 - hashes
+        for i in 0u64..3u64 + hashes {
+            let want = if i < 3u64 { '"' } else { '#' }
+            if t.text.byte(content_hi + i) != want { fail parse_gap(t.span.lo, "unterminated raw triple-quoted PTX string") }
+        }
+        let decoded = t.text[raw_quote + 3u64..content_hi].clone().replace("\r\n", "\n")
+        if decoded.len() == 0 || decoded.len() > 16384 { fail parse_gap(t.span.lo, "PTX assembly must contain 1 to 16384 bytes") }
+        return decoded
+    }
+    if raw_quote == 0 {
+        let i: u64 = 0
+        while i < t.text.len() {
+            if t.text.byte(i) != '\\' { i += 1; continue }
+            if i + 1 >= t.text.len() {
+                fail parse_gap(t.span.lo + i.to_u32(), "unfinished escape in PTX string literal")
+            }
+            let escaped = t.text.byte(i + 1)
+            if !(escaped == 'n' || escaped == 't' || escaped == 'r' || escaped == '\\' || escaped == '"') {
+                fail parse_gap(t.span.lo + i.to_u32(), "PTX strings allow only `\\n`, `\\t`, `\\r`, `\\\\`, and `\\\"` escapes")
+            }
+            i += 2
         }
     }
-    if chunk == 0 { return s.clone() }
-    out.push(s[chunk..s.len])
-    out
-}
-
-/// One non-interpolated ordinary or raw string argument to `= @ptx(...)`.
-priv fn item_ptx_text(mut c: ParseCursor, mut tree: Surface, what: str) -> str fails { Rejected } {
-    let t = take_token(mut c)
-    let text = item_ptx_token_text(t)
+    let text = t.text.replace("$$", "?")
     let token = LexToken { text, kind: t.kind, span: t.span, newline: t.newline }
-    let parts = string_parts(token, mut tree)?
-    // Some string frames represent an empty literal as no parts; accept that as "" too.
-    if parts.len() == 0 { return "" }
-    if parts.len() != 1 { fail parse_gap(t.span.lo, "$what must be a string literal without interpolation") }
-    let SurfaceStringPart.Text { decoded } = parts.pop() ?? fail parse_gap(t.span.lo, "$what must be a string literal") else {
-        fail parse_gap(t.span.lo, "$what must be a string literal without interpolation")
+    let frame = string_token_frame(token)?
+    let decoded: str = ""
+    for p in frame.pieces {
+        match p {
+            StringPiece.Raw { lo, hi } => decoded.push(t.text[lo..hi]),
+            StringPiece.Scalar { value } => decoded.push(std.text.from_scalar(value)),
+            StringPiece.Name { lo, hi } => decoded.push(t.text[lo..hi]),
+            StringPiece.Expr { lo, hi } => decoded.push(t.text[lo - 2u64..hi + 1u64]),
+        }
     }
-    decoded
+    let normalized = decoded.replace("\r\n", "\n")
+    if normalized.len() == 0 || normalized.len() > 16384 {
+        fail parse_gap(t.span.lo, "PTX assembly must contain 1 to 16384 bytes")
+    }
+    normalized
 }
 
-/// `= @intrinsic("name")` or `= @ptx(asm, constraints, ...)` after a signature.
+/// `= @intrinsic("name")` after a signature. PTX declarations instead use a quoted literal.
 /// The returned intrinsic name outlives the cursor token; materialize its bytes.
-priv fn item_intrinsic(mut c: ParseCursor, mut tree: Surface) -> str fails { Rejected } {
+priv fn item_intrinsic(mut c: ParseCursor) -> str fails { Rejected } {
     expect_punct(mut c, Punct.Assign)?
     expect_punct(mut c, Punct.At)?
     let word = peek_token(c)
-    if word.text != "intrinsic" && word.text != "ptx" {
-        fail parse_gap(word.span.lo, "expected `@intrinsic(\"name\")` or `@ptx(asm, constraints)`")
+    if word.text == "ptx" {
+        fail parse_gap(word.span.lo, "use the `@ptx` attribute with `= \"...\"` or `= \"\"\"...\"\"\"` instead of `= @ptx(...)`")
     }
-    let is_ptx = word.text == "ptx"
+    if word.text != "intrinsic" {
+        fail parse_gap(word.span.lo, "expected `@intrinsic(\"name\")` or a PTX string literal after `=`")
+    }
     skip_token(mut c)
     expect_punct(mut c, Punct.LParen)?
-    if is_ptx {
-        let asm_at = peek_lo(c)
-        let asm_text = item_ptx_text(mut c, mut tree, "PTX assembly")?
-        expect_punct(mut c, Punct.Comma)?
-        let constraints_at = peek_lo(c)
-        let constraints = item_ptx_text(mut c, mut tree, "PTX constraints")?
-        let sideeffect = true
-        let convergent = false
-        let sideeffect_at: Option<u32> = Option.None
-        let convergent_at: Option<u32> = Option.None
-        loop {
-            if eat_punct(mut c, Punct.RParen) { break () }
-            expect_punct(mut c, Punct.Comma)?
-            if eat_punct(mut c, Punct.RParen) { break () }
-            let key_at = peek_lo(c)
-            let key = parse_ident(mut c)?
-            expect_punct(mut c, Punct.Colon)?
-            let value = take_token(mut c)
-            let flag = match value.kind {
-                Tok.Keyword { k: Keyword.True } => true,
-                Tok.Keyword { k: Keyword.False } => false,
-                _ => fail parse_gap(value.span.lo, "`$key` in @ptx expects `true` or `false`"),
-            }
-            match key {
-                "sideeffect" => {
-                    if sideeffect_at is Option.Some(prev) { fail parse_gap(key_at, "duplicate `sideeffect` key in @ptx (first at byte $prev)") }
-                    sideeffect = flag
-                    sideeffect_at = Option.Some(key_at)
-                }
-                "convergent" => {
-                    if convergent_at is Option.Some(prev) { fail parse_gap(key_at, "duplicate `convergent` key in @ptx (first at byte $prev)") }
-                    convergent = flag
-                    convergent_at = Option.Some(key_at)
-                }
-                _ => fail parse_gap(key_at, "unknown `$key` key in @ptx; expected `sideeffect` or `convergent`"),
-            }
-        }
-        if asm_text.len() == 0 || asm_text.len() > 16384 {
-            fail parse_gap(asm_at, "PTX assembly must contain 1 to 16384 bytes")
-        }
-        if constraints.len() > 1024 { fail parse_gap(constraints_at, "PTX constraints must contain at most 1024 bytes") }
-        match compiler.parse_ptx_constraints(constraints) {
-            .Ok(_) => (),
-            .Err(msg) => fail parse_gap(constraints_at, msg),
-        }
-        item_end(mut c, "a separator after an intrinsic declaration")?
-        return compiler.ptx_spec_encode(compiler.PtxSpec { asm_text, constraints, sideeffect, convergent })
-    }
     let t = peek_token(c)
     if !(t.kind is Tok.Quoted) || !is_plain_quoted(t.text) { fail parse_gap(t.span.lo, "expected the intrinsic's plain quoted name") }
     skip_token(mut c)
     expect_punct(mut c, Punct.RParen)?
     let name = t.text[1u64..t.text.len - 1].clone()
     if compiler.is_ptx_intrinsic_name(name) {
-        fail parse_gap(t.span.lo, "`ptx_` intrinsic names are reserved for `= @ptx(...)`")
+        fail parse_gap(t.span.lo, "`ptx_` intrinsic names are reserved for PTX string literal declarations")
     }
     item_end(mut c, "a separator after an intrinsic declaration")?
     name

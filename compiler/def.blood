@@ -83,6 +83,8 @@ pub struct DefFn {
     target_features: u16 = 0u16
     /// `@kernel("sym", max_threads:, min_blocks:, cluster:)`: NVPTX64 entry metadata.
     kernel: Option<compiler.BirKernel> = Option<compiler.BirKernel>.None
+    /// `@device`: an NVPTX64 device-only function.
+    pub device: bool = false
 }
 
 /// One `@target(os = ..)` word and the bit it sets in `DefOpSig.target_mask`, keyed by `std.os.Os`.

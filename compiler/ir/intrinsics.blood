@@ -810,7 +810,7 @@ pub fn index_of(id: str) -> Option<u64> {
 /// `intrinsics_tests.blood` asks for every id by `blood.Name`'s own spelling, so a name here cannot
 /// drift from its variant.
 pub fn id_of(text: str) -> Option<IntrinsicId> {
-    if compiler.is_ptx_intrinsic_name(text) || text == "ptx_asm" { return .Some(.PtxAsm) }
+    if compiler.is_ptx_or_gpu_intrinsic(text) || text == "ptx_asm" { return .Some(.PtxAsm) }
     match text.len {
         4 => match text {
             "cast" => Option.Some(IntrinsicId.Cast), "lend" => Option.Some(IntrinsicId.Lend),
@@ -1032,9 +1032,13 @@ pub fn accepts_id(id: IntrinsicId, n: u64) -> bool {
 
 /// Whether the row `id` names accepts a call with `n` operands; an unknown id accepts none.
 pub fn accepts(id: str, n: u64) -> bool {
-    if compiler.is_ptx_intrinsic_name(id) {
-        let .Some(spec) = compiler.ptx_spec_decode(id) else { return false }
-        return match compiler.parse_ptx_constraints(spec.constraints) {
+    if compiler.is_ptx_or_gpu_intrinsic(id) {
+        let .Some(spec) = compiler.ptx_or_gpu_spec_decode(id) else { return false }
+        if spec.infer {
+            let .Some((_, names)) = compiler.ptx_infer_meta_decode(spec.constraints) else { return false }
+            return names.len() == n
+        }
+        return match compiler.parse_ptx_constraints_allow_byte(spec.constraints, spec.asm_text.starts_with("__blood_gpu_")) {
             .Ok(pc) => n == pc.inputs.len(),
             .Err(_) => false,
         }

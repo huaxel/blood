@@ -6,9 +6,8 @@ namespace compiler;
 pub struct NvptxEmitOpts {
     pub gpu_arch: str,
     pub no_trap: bool = false,
-    /// Reserved for source-line metadata. V1 deliberately keeps LocateMode.Off so no host file
-    /// table or host module flags can leak into the GPU module.
     pub debug_lines: bool = false,
+    pub source_file: str = "",
 }
 
 pub struct NvptxModule {
@@ -16,6 +15,8 @@ pub struct NvptxModule {
     pub kernels: Vec<str>,
     pub functions: u64,
     pub trap_count: u64,
+    pub kernel_specs: Vec<BirKernel> = [],
+    pub all_fast_math: bool = false,
 }
 
 priv fn nvptx_fn_row(m: BirModule, def: u32) -> Option<u64> {
@@ -113,7 +114,9 @@ priv fn nvptx_push_fn_def(mut out: str, d: IrFnDef) {
     out.push(") ")
     out.push(d.attrs)
     if d.cold { out.push("cold noinline ") }
-    out.push("#0 {\n")
+    out.push("#0")
+    out.push(d.dbg)
+    out.push(" {\n")
     out.push(ENTRY_ANCHOR)
     push_ir_allocas(mut out, d.allocas)
     out.push(d.body)
@@ -132,6 +135,29 @@ priv fn nvptx_push_decl(mut out: str, mut names: Set<str>, name: str, declaratio
     }
 }
 
+priv fn nvptx_push_gpu_decls(mut out: str, mut names: Set<str>, functions_ir: str) {
+    for family in ["tid", "ntid", "ctaid", "nctaid"] {
+        for axis in ["x", "y", "z"] {
+            let name = "llvm.nvvm.read.ptx.sreg.$family.$axis"
+            if functions_ir.contains("@$name(") {
+                nvptx_push_decl(mut out, mut names, name, "declare i32 @$name() nounwind memory(none)\n")
+            }
+        }
+    }
+    if functions_ir.contains("@llvm.nvvm.read.ptx.sreg.laneid(") {
+        nvptx_push_decl(mut out, mut names, "llvm.nvvm.read.ptx.sreg.laneid", "declare i32 @llvm.nvvm.read.ptx.sreg.laneid() nounwind memory(none)\n")
+    }
+    if functions_ir.contains("@llvm.nvvm.barrier0(") {
+        nvptx_push_decl(mut out, mut names, "llvm.nvvm.barrier0", "declare void @llvm.nvvm.barrier0() convergent nounwind\n")
+    }
+    if functions_ir.contains("@llvm.nvvm.bar.warp.sync(") {
+        nvptx_push_decl(mut out, mut names, "llvm.nvvm.bar.warp.sync", "declare void @llvm.nvvm.bar.warp.sync(i32) convergent nounwind\n")
+    }
+    if functions_ir.contains("@llvm.fma.f32(") {
+        nvptx_push_decl(mut out, mut names, "llvm.fma.f32", "declare float @llvm.fma.f32(float, float, float) nounwind memory(none)\n")
+    }
+}
+
 priv fn nvptx_struct_row(m: BirModule, def: u32) -> Option<u64> {
     for i in 0..m.structs.len() {
         if m.structs[i].def == def { return Option.Some(i) }
@@ -147,10 +173,12 @@ pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmit
     }
 
     let roots: Vec<u64> = Vec.new()
+    let all_fast_math = true
     let kernel_names: Set<str> = Set.new()
     for fi in 0..m.functions.len() {
         let f = m.functions[fi].function
         if f.kernel is Option.Some(k) {
+            if !k.fast_math { all_fast_math = false }
             if !kernel_names.insert(k.sym.clone()) {
                 fail BodyGap { reason: "duplicate NVPTX kernel symbol: ${k.sym}" }
             }
@@ -217,18 +245,15 @@ pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmit
     if m.structs.len() > 0u64 || m.enums.len() > 0u64 { populate_nominal_layouts(m, mut memo) }
     let traps = trap_table()
     traps.strip_blame = true
+    let source_file = if opts.source_file != "" { opts.source_file.clone() } else { "kernel.blood" }
     let e = Emit {
         memo,
-        md: module_metadata_at(COLD_PROF_MD_COUNT),
+        md: if opts.debug_lines { begin_nvptx_line_metadata(COLD_PROF_MD_COUNT, source_file) } else { module_metadata_at(COLD_PROF_MD_COUNT) },
         traps,
         glue: Vec.new(),
         flags: unit_flags(),
         bounds: BoundsPolicy.Checked,
     }
-    // Keep V1 independent of host source paths. The option is consumed by the build driver's PTX
-    // line-info switch, not by host LLVM debug metadata.
-    let _ = opts.debug_lines
-
     let functions_ir: str = ""
     let op_decls: Vec<EmitRow> = Vec.new()
     let body_syms: Vec<str> = Vec.with_capacity(reachable.len())
@@ -247,6 +272,8 @@ pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmit
         scan_unit_ops(m, mut e.memo, f, ops, mut strings, mut refs)?
         let scan = scan_checks_rows(f, ops)
         let is_kernel = f.kernel is Option.Some
+        let max_threads = match f.kernel { .Some(k) => k.max_threads, .None => 0u32 }
+        let body_name = sym_ident(memo_fn_symbol(m, e.memo, f.def)?)
         let run = FnEmit {
             ctx: FnCtx {
                 f: f.clone(),
@@ -256,7 +283,9 @@ pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmit
                 strings: move strings,
                 simd_isa: SimdIsa.Generic,
                 nvptx: true,
+                nvptx_max_threads: max_threads,
             },
+            source: if opts.debug_lines { .Some(UnitSource { file: source_file.clone(), name: body_name }) } else { .None },
             key: SymbolHash { a: 0, b: 0, c: 0, d: 0 },
             steps: StepCount.Off,
             ops,
@@ -284,6 +313,7 @@ pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmit
     let wrappers: str = ""
     let kernel_attrs: str = ""
     let kernels: Vec<str> = Vec.with_capacity(roots.len())
+    let kernel_specs: Vec<BirKernel> = Vec.with_capacity(roots.len())
     let attr_id: u64 = 10u64
     for root in roots {
         let f = m.functions[root].function
@@ -327,30 +357,49 @@ pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmit
                     let si = nvptx_struct_row(m, def) ?? fail BodyGap {
                         reason: "NVPTX kernel struct parameter has no definition",
                     }
-                    if !(m.structs[si].repr is BirRepr.C) {
-                        fail BodyGap { reason: "NVPTX kernel struct parameters require @repr(C)" }
+                    let sd = m.structs[si]
+                    if sd.repr is BirRepr.Transparent {
+                        if sd.fields.len() != 1u64 || sd.fields[0].ty.to_u64() >= m.types.len() {
+                            fail BodyGap { reason: "NVPTX transparent kernel parameters require one scalar field" }
+                        }
+                        let BirTypeNode.Scalar { scalar } = m.types[sd.fields[0].ty.to_u64()] else {
+                            fail BodyGap { reason: "NVPTX transparent kernel parameters require one scalar field" }
+                        }
+                        let abi_matches = abi.params[pi] is ParamAbi.Scalar { value: AbiValue.Scalar { scalar: actual } } && actual == scalar
+                        if !abi_matches {
+                            fail BodyGap { reason: "NVPTX transparent kernel parameter does not have a scalar ABI" }
+                        }
+                        entry_params.push("${llvm_scalar(scalar)} $value")
+                        render_param_abi(mut forwarded, abi.params[pi], AbiSite.Call, PtrEscape.May, value, "")
+                    } else {
+                        if !(sd.repr is BirRepr.C) {
+                            fail BodyGap { reason: "NVPTX kernel struct parameters require @repr(C) or a transparent scalar" }
+                        }
+                        let ptr_seen: Vec<u32> = Vec.new()
+                        if type_carries_pointer(m, mut e.memo.abi, ty, mut ptr_seen) {
+                            fail BodyGap { reason: "NVPTX kernel struct parameters must contain bits only" }
+                        }
+                        if !(abi.params[pi] is ParamAbi.AggregateByMovePtr || abi.params[pi] is ParamAbi.RefPtr) {
+                            fail BodyGap { reason: "NVPTX kernel struct parameter does not have a pointer ABI" }
+                        }
+                        let mt = mem_ty(m, mut e.memo, ty)
+                        let sa = type_size_align(m, mut e.memo.abi, ty)
+                        entry_params.push("ptr byval($mt) align ${sa.align} $value")
+                        render_param_abi(mut forwarded, abi.params[pi], AbiSite.Call, PtrEscape.May, value, "")
                     }
-                    let ptr_seen: Vec<u32> = Vec.new()
-                    if type_carries_pointer(m, mut e.memo.abi, ty, mut ptr_seen) {
-                        fail BodyGap { reason: "NVPTX kernel struct parameters must contain bits only" }
-                    }
-                    if !(abi.params[pi] is ParamAbi.AggregateByMovePtr || abi.params[pi] is ParamAbi.RefPtr) {
-                        fail BodyGap { reason: "NVPTX kernel struct parameter does not have a pointer ABI" }
-                    }
-                    let mt = mem_ty(m, mut e.memo, ty)
-                    let sa = type_size_align(m, mut e.memo.abi, ty)
-                    entry_params.push("ptr byval($mt) align ${sa.align} $value")
-                    render_param_abi(mut forwarded, abi.params[pi], AbiSite.Call, PtrEscape.May, value, "")
                 }
-                _ => fail BodyGap { reason: "NVPTX kernel parameters must be scalars or bits-only @repr(C) structs" },
+                _ => fail BodyGap { reason: "NVPTX kernel parameters must be scalars, transparent scalars, or bits-only @repr(C) structs" },
             }
         }
+        let wrapper_sp = if e.md.debug { profile_subprogram(mut e.md, source_file, k.sym, 1u32) } else { 0u64 }
+        let wrapper_loc = if e.md.debug { debug_location(mut e.md, wrapper_sp, 1u64) } else { 0u64 }
         wrappers.push("define ptx_kernel void @")
         wrappers.push(k.sym)
         wrappers.push("(")
         wrappers.push(c_join(entry_params))
         wrappers.push(") #")
         wrappers.push_u64(attr_id)
+        if e.md.debug { wrappers.push(" !dbg !$wrapper_sp") }
         wrappers.push(" {\nentry:\n")
         wrappers.push(conversions)
         if body_rets[ri] == "void" {
@@ -363,8 +412,11 @@ pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmit
         wrappers.push(body_syms[ri])
         wrappers.push("(")
         wrappers.push(c_join(forwarded))
-        wrappers.push(") convergent\n  ret void\n}\n")
+        wrappers.push(") convergent")
+        if e.md.debug { wrappers.push(", !dbg !$wrapper_loc") }
+        wrappers.push("\n  ret void\n}\n")
         kernels.push(k.sym.clone())
+        kernel_specs.push(k.clone())
 
         kernel_attrs.push("attributes #")
         kernel_attrs.push_u64(attr_id)
@@ -377,6 +429,9 @@ pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmit
         }
         if k.cluster > 1u32 {
             kernel_attrs.push(" \"nvvm.cluster_dim\"=\"${k.cluster},1,1\"")
+        }
+        if k.fast_math {
+            kernel_attrs.push(" \"denormal-fp-math-f32\"=\"preserve-sign\"")
         }
         kernel_attrs.push(" }\n")
         attr_id += 1u64
@@ -497,6 +552,8 @@ pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmit
             "declare void @llvm.lifetime.end.p0(i64 immarg, ptr nocapture) nounwind\n")
     }
 
+    nvptx_push_gpu_decls(mut decls, mut decl_names, functions_ir)
+
     let ir: str = "source_filename = \"blood_nvptx\"\ntarget datalayout = \"e-i64:64-i128:128-v16:16-v32:32-n16:32:64\"\ntarget triple = \"nvptx64-nvidia-cuda\"\n\n"
     ir.push(typedefs)
     if functions_ir.contains("@__blood_dyn_smem") || wrappers.contains("@__blood_dyn_smem") {
@@ -527,5 +584,5 @@ pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmit
     if opts.no_trap && trap_count > 0u64 {
         fail BodyGap { reason: "NVPTX module contains llvm.trap but traps are disabled" }
     }
-    NvptxModule { ir, kernels, functions: reachable.len(), trap_count }
+    NvptxModule { ir, kernels, functions: reachable.len(), trap_count, kernel_specs, all_fast_math }
 }

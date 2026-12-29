@@ -708,8 +708,9 @@ priv fn write_ptx_immediate(ctx: IntrinsicCtx, arg: Arg, scalar: compiler.BirSca
 /// positions that the fixed intrinsic registry row cannot describe.
 priv fn write_ptx_intrinsic(ctx: IntrinsicCtx, mut out: Vec<compiler.BirInst>) fails { WriteGap } {
     if ctx.type_args.len() != 0 { fail .Shape }
-    let .Some(sp) = compiler.ptx_spec_decode(ctx.ptx) else { fail .Shape }
-    let .Ok(pc) = compiler.parse_ptx_constraints(sp.constraints) else { fail .Shape }
+    let .Some(sp) = compiler.ptx_or_gpu_spec_decode(ctx.ptx) else { fail .Shape }
+    if sp.infer { fail .Shape }
+    let .Ok(pc) = compiler.parse_ptx_constraints_allow_byte(sp.constraints, sp.asm_text.starts_with("__blood_gpu_")) else { fail .Shape }
     if pc.inputs.len() != ctx.args.len() || pc.inputs.len() > compiler.PTX_MAX_INPUTS || pc.outputs.len() > compiler.PTX_MAX_OUTPUTS { fail .Shape }
     let args = Vec.with_capacity<u32>(ctx.args.len())
     let imms = Vec.filled(ctx.args.len(), 0u64)

@@ -704,6 +704,11 @@ pub struct BirKernel {
     pub max_threads: u32 = 0u32,
     pub min_blocks: u32 = 0u32,
     pub cluster: u32 = 0u32,
+    pub arch_mask: u16 = 0u16,
+    pub fast_math: bool = false,
+    pub max_regs: Option<u32> = Option<u32>.None,
+    pub max_spills: Option<u32> = Option<u32>.None,
+    pub max_stack: Option<u32> = Option<u32>.None,
 }
 
 @derive(bind.Pack, Copy, compiler.BirIds)

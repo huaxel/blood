@@ -116,7 +116,7 @@ test "ptx specification decoding rejects malformed hex flags lengths and UTF-8" 
         "ptx_0001000000780000000A",
         "ptx_00010203",
         "ptx_0000000000",
-        "ptx_04010000007800000000",
+        "ptx_40010000007800000000",
         "ptx_00020000007800000000",
         "ptx_000100000078",
         "ptx_0001000000780000000000",

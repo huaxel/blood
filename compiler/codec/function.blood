@@ -21,21 +21,30 @@ pub const EXPORT_SIGNAL_SAFE: u8 = 128;
 pub const INTERPOLATOR_TRAILER: u8 = 73u8;
 /// When `(tail & TAIL_MODE) == TAIL_MODE` (`3`, unused by `OverflowMode`), one extension byte
 /// immediately follows `tail`: low 2 bits hold the real `OverflowMode` (`0..=2`), bit 2 holds
-/// `@inline(never)`, bit 3 flags a trailing 2-byte LE `target_features` mask, and bit 4
-/// flags `@kernel`: a length-prefixed symbol followed by three u32 LE limits. All are
-/// omitted from the interface projection (only own `stem` changes).
+/// `@inline(never)`, bit 3 flags a trailing 2-byte LE `target_features` mask, bit 4 flags
+/// `@kernel`, and bit 5 flags `@device` (which has no payload). CPU-only extension data is
+/// omitted from the interface projection; GPU role and kernel symbol are appended explicitly.
 pub const EXT_INLINE_NEVER: u8 = 4u8;
 pub const EXT_TARGET_FEATURES: u8 = 8u8;
 pub const EXT_KERNEL: u8 = 16u8;
-pub const EXT_KNOWN_MASK: u8 = TAIL_MODE | EXT_INLINE_NEVER | EXT_TARGET_FEATURES | EXT_KERNEL;
+pub const EXT_DEVICE: u8 = 32u8;
+pub const EXT_KNOWN_MASK: u8 = TAIL_MODE | EXT_INLINE_NEVER | EXT_TARGET_FEATURES | EXT_KERNEL | EXT_DEVICE;
+
+priv const KERNEL_FLAG_FAST_MATH: u8 = 1u8;
+priv const KERNEL_FLAG_MAX_REGS: u8 = 2u8;
+priv const KERNEL_FLAG_MAX_SPILLS: u8 = 4u8;
+priv const KERNEL_FLAG_MAX_STACK: u8 = 8u8;
+priv const KERNEL_FLAG_KNOWN_MASK: u8 = 15u8;
 
 priv fn codec_kernel_ok(k: compiler.BirKernel) -> bool {
+    let regs_ok = match k.max_regs { Option.Some(v) => v >= 1u32 && v <= 255u32, Option.None => true }
     compiler.ptx_kernel_sym_ok(k.sym) && k.max_threads <= 1024u32 && k.min_blocks <= 32u32 && k.cluster <= 16u32
+        && (k.arch_mask & compiler.NVPTX_ARCH_ALL_MASK) == k.arch_mask && regs_ok
 }
 
-priv fn read_fn_tail_ext(bs: [u8], mut r: Reader, tail: u8, tail_at: u64) -> (std.meta.OverflowMode, u8, bool, u16, Option<compiler.BirKernel>) fails { Malformed } {
+priv fn read_fn_tail_ext(bs: [u8], mut r: Reader, tail: u8, tail_at: u64) -> (std.meta.OverflowMode, u8, bool, u16, Option<compiler.BirKernel>, bool) fails { Malformed } {
     let raw_mode = tail & TAIL_MODE
-    if raw_mode != TAIL_MODE { return (overflow_from_wire(raw_mode.to_u64(), tail_at)?, raw_mode, false, 0u16, Option.None) }
+    if raw_mode != TAIL_MODE { return (overflow_from_wire(raw_mode.to_u64(), tail_at)?, raw_mode, false, 0u16, Option.None, false) }
     let ext_at = r.at
     let ext = read_le(bs, mut r, 1)?.to_u8()
     if (ext & EXT_KNOWN_MASK) != ext { fail Malformed { at: ext_at } }
@@ -44,7 +53,8 @@ priv fn read_fn_tail_ext(bs: [u8], mut r: Reader, tail: u8, tail_at: u64) -> (st
     let inline_never = (ext & EXT_INLINE_NEVER) != 0u8
     let has_tf = (ext & EXT_TARGET_FEATURES) != 0u8
     let has_kernel = (ext & EXT_KERNEL) != 0u8
-    if !inline_never && !has_tf && !has_kernel { fail Malformed { at: ext_at } }
+    let has_device = (ext & EXT_DEVICE) != 0u8
+    if !inline_never && !has_tf && !has_kernel && !has_device { fail Malformed { at: ext_at } }
     let target_features: u16 = if has_tf {
         let tf_at = r.at
         let v = read_le(bs, mut r, 2)?.to_u16()
@@ -57,14 +67,23 @@ priv fn read_fn_tail_ext(bs: [u8], mut r: Reader, tail: u8, tail_at: u64) -> (st
         let max_threads = read_le(bs, mut r, 4)?.to_u32()
         let min_blocks = read_le(bs, mut r, 4)?.to_u32()
         let cluster = read_le(bs, mut r, 4)?.to_u32()
-        let k = compiler.BirKernel { sym, max_threads, min_blocks, cluster }
+        let arch_mask = read_le(bs, mut r, 2)?.to_u16()
+        let kflags_at = r.at
+        let kflags = read_le(bs, mut r, 1)?.to_u8()
+        if (kflags & KERNEL_FLAG_KNOWN_MASK) != kflags { fail Malformed { at: kflags_at } }
+        let max_regs: Option<u32> = if (kflags & KERNEL_FLAG_MAX_REGS) != 0u8 { Option.Some(read_le(bs, mut r, 4)?.to_u32()) } else { Option.None }
+        let max_spills: Option<u32> = if (kflags & KERNEL_FLAG_MAX_SPILLS) != 0u8 { Option.Some(read_le(bs, mut r, 4)?.to_u32()) } else { Option.None }
+        let max_stack: Option<u32> = if (kflags & KERNEL_FLAG_MAX_STACK) != 0u8 { Option.Some(read_le(bs, mut r, 4)?.to_u32()) } else { Option.None }
+        let k = compiler.BirKernel { sym, max_threads, min_blocks, cluster, arch_mask, fast_math: (kflags & KERNEL_FLAG_FAST_MATH) != 0u8, max_regs, max_spills, max_stack }
         if !codec_kernel_ok(k) { fail Malformed { at: kernel_at } }
         Option.Some(k)
     } else { Option.None }
     if inline_never && ((tail & TAIL_INLINE) != 0 || (tail & TAIL_COLD) != 0 || (tail & TAIL_INTRINSIC) != 0) { fail Malformed { at: tail_at } }
     if target_features != 0u16 && ((tail & TAIL_INLINE) != 0 || (tail & TAIL_INTRINSIC) != 0 || (tail & TAIL_EXPORT) != 0) { fail Malformed { at: tail_at } }
     if has_kernel && (has_tf || (tail & (TAIL_INLINE | TAIL_COLD | TAIL_INTRINSIC | TAIL_EXPORT)) != 0) { fail Malformed { at: tail_at } }
-    (mode, mode_byte, inline_never, target_features, kernel)
+    let device_cold = (tail & TAIL_COLD) != 0 && (tail & TAIL_INLINE) == 0
+    if has_device && (has_kernel || has_tf || device_cold || (tail & (TAIL_EXPORT | TAIL_INTRINSIC)) != 0) { fail Malformed { at: tail_at } }
+    (mode, mode_byte, inline_never, target_features, kernel, has_device)
 }
 
 /// True when `name` is a valid `@intrinsic("...")` identifier: non-empty ASCII `[A-Za-z0-9_]+`.
@@ -111,8 +130,8 @@ pub fn read_fn_at(bs: [u8], mut r: Reader, mut d: blood.Def, mut iface: Vec<u8>,
     let body = read_expr(bs, mut r, mut d)?
     let tail_at = r.at
     let tail = read_le(bs, mut r, 1)?.to_u8()
-    let (mode, mode_byte, inline_never, target_features, kernel) = read_fn_tail_ext(bs, mut r, tail, tail_at)?
-    if kernel is Option.Some && !(site is FnSite.Item) { fail Malformed { at: tail_at } }
+    let (mode, mode_byte, inline_never, target_features, kernel, device) = read_fn_tail_ext(bs, mut r, tail, tail_at)?
+    if (kernel is Option.Some || device) && !(site is FnSite.Item) { fail Malformed { at: tail_at } }
     if (tail & TAIL_TARGET) != 0 && (tail & TAIL_EXPORT) == 0 { fail Malformed { at: tail_at } }
     let inline_marked = (tail & TAIL_INLINE) != 0
     let inline_always = inline_marked && (tail & TAIL_COLD) != 0
@@ -162,9 +181,11 @@ pub fn read_fn_at(bs: [u8], mut r: Reader, mut d: blood.Def, mut iface: Vec<u8>,
     put_intrinsic_suffix(intrinsic, mut iface)
     if export_name is Option.Some { value } { put_str(mut iface, value) }
     if interpolator { iface.push(INTERPOLATOR_TRAILER) }
+    if device { iface.push(0xD1u8) }
+    if kernel is Option.Some(k) { iface.push(0xD2u8); put_str(mut iface, k.sym) }
     r.locals = base; r.in_iface = true
     if site is FnSite.Member { r.type_params = ty_base }
-    blood.DefFn { type_params, budget, todo, params, ret, from_clause, errors, services, pre, post, body, overflow: mode, always_inline: inline_always, inline_hint: inline_marked && !inline_always, cold, inline_never, export_name, intrinsic, target_mask, signal_safe, interpolator, target_features, kernel }
+    blood.DefFn { type_params, budget, todo, params, ret, from_clause, errors, services, pre, post, body, overflow: mode, always_inline: inline_always, inline_hint: inline_marked && !inline_always, cold, inline_never, export_name, intrinsic, target_mask, signal_safe, interpolator, target_features, kernel, device }
 }
 
 @inline
@@ -190,11 +211,15 @@ pub fn put_fn_at(d: blood.Def, f: blood.DefFn, mut out: Vec<u8>, base: u64) fail
     for e in f.post { stack_put_expr(d, e, mut out, p, base + n + 1, ExprFrame { depth: 0 }, type_param_count)? }
     stack_put_expr(d, f.body, mut out, p, base + n, ExprFrame { depth: 0 }, type_param_count)?
     let has_kernel = f.kernel is Option.Some
+    let has_device = f.device
     if f.kernel is Option.Some(k) {
         if !(d.kind is blood.DefKind.Fn) || !codec_kernel_ok(k) { fail Malformed { at: out.len() } }
         if f.always_inline || f.inline_hint || f.cold || f.intrinsic is Option.Some || f.export_name is Option.Some || f.target_features != 0u16 {
             fail Malformed { at: out.len() }
         }
+    }
+    if has_device && (!(d.kind is blood.DefKind.Fn) || has_kernel || f.cold || f.export_name is Option.Some || f.target_features != 0u16 || f.intrinsic is Option.Some) {
+        fail Malformed { at: out.len() }
     }
     let export_flag: u8 = if f.export_name is Option.Some { value } {
         if !blood.export_name_ok(value) { fail Malformed { at: out.len() } }
@@ -217,11 +242,11 @@ pub fn put_fn_at(d: blood.Def, f: blood.DefFn, mut out: Vec<u8>, base: u64) fail
     let mode: u8 = WireOrdinal_for_overflow_tag(f.overflow).to_u8()
     let inline_flag: u8 = if f.always_inline || f.inline_hint { TAIL_INLINE } else { 0 }
     let cold_flag: u8 = if f.cold || f.always_inline { TAIL_COLD } else { 0 }
-    let has_ext = f.inline_never || f.target_features != 0u16 || has_kernel
+    let has_ext = f.inline_never || f.target_features != 0u16 || has_kernel || has_device
     let tail_mode: u8 = if has_ext { TAIL_MODE } else { mode }
     out.push(tail_mode | inline_flag | cold_flag | (if annotated { TAIL_ANNOTATED } else { 0 }) | export_flag | intrinsic_flag | target_flag)
     if has_ext {
-        out.push(mode | (if f.inline_never { EXT_INLINE_NEVER } else { 0u8 }) | (if f.target_features != 0u16 { EXT_TARGET_FEATURES } else { 0u8 }) | (if has_kernel { EXT_KERNEL } else { 0u8 }))
+        out.push(mode | (if f.inline_never { EXT_INLINE_NEVER } else { 0u8 }) | (if f.target_features != 0u16 { EXT_TARGET_FEATURES } else { 0u8 }) | (if has_kernel { EXT_KERNEL } else { 0u8 }) | (if has_device { EXT_DEVICE } else { 0u8 }))
         if f.target_features != 0u16 {
             out.push((f.target_features & 0xFFu16).to_u8())
             out.push((f.target_features >> 8u16).to_u8())
@@ -231,6 +256,15 @@ pub fn put_fn_at(d: blood.Def, f: blood.DefFn, mut out: Vec<u8>, base: u64) fail
             put_le(mut out, k.max_threads.to_u64(), 4)
             put_le(mut out, k.min_blocks.to_u64(), 4)
             put_le(mut out, k.cluster.to_u64(), 4)
+            put_le(mut out, k.arch_mask.to_u64(), 2)
+            let kflags = (if k.fast_math { KERNEL_FLAG_FAST_MATH } else { 0u8 })
+                | (if k.max_regs is Option.Some { KERNEL_FLAG_MAX_REGS } else { 0u8 })
+                | (if k.max_spills is Option.Some { KERNEL_FLAG_MAX_SPILLS } else { 0u8 })
+                | (if k.max_stack is Option.Some { KERNEL_FLAG_MAX_STACK } else { 0u8 })
+            out.push(kflags)
+            if k.max_regs is Option.Some(v) { put_le(mut out, v.to_u64(), 4) }
+            if k.max_spills is Option.Some(v) { put_le(mut out, v.to_u64(), 4) }
+            if k.max_stack is Option.Some(v) { put_le(mut out, v.to_u64(), 4) }
         }
     }
     if annotated { for pm in f.params { put_attrs(d, pm.attrs, mut out)? } }
