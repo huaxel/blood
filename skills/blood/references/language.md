@@ -494,7 +494,7 @@ the older field form `s.len` still parses on `str` and slices. `v[i]` borrows an
 @kernel("k_saxpy")
 pub fn saxpy(x: u64, y: u64, a: f32, n: i32) {
     std.gpu.launch_bounds(256, 1)
-    let i = std.gpu.bid_x() * 256 + std.gpu.tid()
+    let i = std.gpu.bid_x().to_i32() * 256 + std.gpu.tid()
     if i < n {
         let idx = i.to_u64()
         std.gpu.st_f32(y, idx, a * std.gpu.ld_f32(x, idx) + std.gpu.ld_f32(y, idx))

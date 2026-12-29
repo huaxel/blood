@@ -400,7 +400,7 @@ pub fn qv2_build_shape(mut owner: blood.store_v2.Session, decls: Vec<V2Decl>, pr
         return shape
     }
     let direct_gpu_entry = qv2_exact(decls, entry)
-    if !emit_ir && direct_gpu_entry is .Some(i) {
+    if direct_gpu_entry is .Some(i) {
         let triple = qv2_target_triple(cmd)
         let is_direct_gpu = compiler.target_from_triple(triple) is .Some(t) && (compiler.target_is_amdgcn(t) || compiler.target_is_spirv(t))
         if is_direct_gpu {
