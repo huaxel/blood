@@ -172,7 +172,7 @@ priv fn unit_fn_head(f: BirFunction) -> BirFunction {
         slots: Vec.new(), reg_types: Vec.new(), blocks: Vec.new(), uses_arena: f.uses_arena,
         fails: f.fails.clone(), wired: Vec.new(), needs: Vec.new(), call_caps: Vec.new(),
         export_name: f.export_name.clone(), target_mask: f.target_mask, signal_safe: f.signal_safe, target_features: f.target_features,
-        fork_role: f.fork_role,
+        fork_role: f.fork_role, kernel: f.kernel.clone(), device: f.device,
     }
 }
 
@@ -360,7 +360,24 @@ priv fn emit_unit_body_in(
         mut e, mut run, m, move body_def, ret_sig, run_linkage,
         cdec.all_twins, move clmul_action, mut bodies,
     )?
-    if input.function.export_name is .Some(c_name) && (input.function.target_mask & blood.target_os_bit(target_os_tag(target))) != 0 {
+    let gpu_kernel_sym: Option<str> = if target_is_amdgcn(target) || target_is_spirv(target) {
+        match input.function.kernel {
+            .Some(kern) => .Some(kern.sym.clone()),
+            .None => input.function.export_name.clone(),
+        }
+    } else {
+        .None
+    }
+    if gpu_kernel_sym is .Some(c_name) && (input.function.target_mask & blood.target_os_bit(target_os_tag(target))) != 0 {
+        let fn_sym = memo_fn_symbol(m, e.memo, run.ctx.f.def)?
+        if target_is_amdgcn(target) {
+            let wrap_ir = emit_amdgpu_kernel_wrapper(m, run.ctx.f, run.ctx.abi, fn_sym, c_name)?
+            bodies.push(text_def_row("@$c_name", wrap_ir, false))
+        } else {
+            let wrap_ir = emit_spirv_kernel_wrapper(m, mut e.memo, run.ctx.f, run.ctx.abi, fn_sym, c_name, target)?
+            bodies.push(text_def_row("@$c_name", wrap_ir, false))
+        }
+    } else if input.function.export_name is .Some(c_name) && (input.function.target_mask & blood.target_os_bit(target_os_tag(target))) != 0 {
         let wasm_internal = is_internal_export_sym(c_name)
         let fn_sym = memo_fn_symbol(m, e.memo, run.ctx.f.def)?
         let need = unit_export_need(input, run.ctx.f, c_name)?

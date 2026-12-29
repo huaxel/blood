@@ -528,6 +528,143 @@ pub fn emit_export_wrapper(m: BirModule, mut e: Emit, target: LlvmTarget, f: Bir
     emit_export_wrapper_frame_ctx(m, mut e, target, f, abi, ExportWrapperSyms { fn_sym, unit_name, c_name }, ExportWrapperCtx.bare())?
 }
 
+/// Emit a Vulkan compute entry for a `@kernel`: buffer bindings 0..nb-1 are storage buffers
+/// in set 0, scalar kernel arguments live in the parameter buffer at binding nb, and the entry
+/// calls Blood's internal function with constant binding tags and those scalar values.
+pub fn emit_spirv_kernel_wrapper(m: BirModule, mut memo: EmitMemo, f: BirFunction, abi: FnAbi, fn_sym: str, c_name: str, target: LlvmTarget) -> str fails { BodyGap } {
+    if abi.caller_site { fail BodyGap { reason: "gpu kernel @${c_name} declares a `requires` clause, which has no host caller site on device" } }
+    if !(m.types[f.return_type.to_u64()] is BirTypeNode.Unit) { fail BodyGap { reason: "gpu kernel @${c_name} must return ()" } }
+    if abi.params.len() != f.params.len() { fail BodyGap { reason: "gpu kernel @${c_name} ABI parameter count differs from its signature" } }
+    let n = f.params.len()
+    // 0 = u64 buffer binding, 1 = slice (buffer binding + i64 length), 2 = scalar value.
+    let kinds: Vec<u8> = Vec.with_capacity(n)
+    let bindings: Vec<u64> = Vec.with_capacity(n)
+    let words: Vec<u64> = Vec.with_capacity(n)
+    let in_buffers = true
+    let next_binding = 0u64
+    let next_word = 0u64
+    for i in 0..n {
+        let pty = f.params[i].ty.to_u64()
+        if pty >= m.types.len() { fail BodyGap { reason: "gpu kernel @${c_name} parameter ${i} has an unknown type" } }
+        let is_slice = m.types[pty] is BirTypeNode.Slice { .. }
+        let is_u64 = m.types[pty] is BirTypeNode.Scalar { scalar: BirScalar.U64 }
+        if is_slice {
+            if !in_buffers { fail BodyGap { reason: "gpu kernel @${c_name} slice parameter ${i} must precede scalar parameters" } }
+            kinds.push(1u8)
+            bindings.push(next_binding)
+            words.push(next_word)
+            next_binding += 1u64
+            next_word += 2u64
+        } else if in_buffers && is_u64 {
+            kinds.push(0u8)
+            bindings.push(next_binding)
+            words.push(0u64)
+            next_binding += 1u64
+        } else {
+            in_buffers = false
+            let BirTypeNode.Scalar { scalar } = m.types[pty] else {
+                fail BodyGap { reason: "gpu kernel @${c_name} parameters must be `u64` buffer bindings or slices followed by scalar values" }
+            }
+            if !(abi.params[i] is ParamAbi.Scalar { value: AbiValue.Scalar { scalar: abi_scalar } }) || abi_scalar != scalar {
+                fail BodyGap { reason: "gpu kernel @${c_name} parameter ${i} does not lower as a direct scalar" }
+            }
+            if !(scalar is BirScalar.I32 || scalar is BirScalar.U32 || scalar is BirScalar.F32 || scalar is BirScalar.I64 || scalar is BirScalar.U64) {
+                fail BodyGap { reason: "gpu kernel @${c_name} scalar argument ${i} must be i32, u32, f32, i64 or u64 for SPIR-V" }
+            }
+            kinds.push(2u8)
+            bindings.push(0u64)
+            words.push(next_word)
+            next_word += if scalar is BirScalar.I64 || scalar is BirScalar.U64 { 2u64 } else { 1u64 }
+        }
+    }
+    let param_binding = next_binding
+    if param_binding >= 16u64 { fail BodyGap { reason: "gpu kernel @${c_name} uses more than 16 SPIR-V buffer bindings" } }
+    let args: Vec<str> = Vec.with_capacity(n * 2u64)
+    let prep: Vec<str> = Vec.with_capacity(n * 2u64)
+    for i in 0..n {
+        let k = kinds[i]
+        if k == 0u8 {
+            args.push("i64 ${bindings[i]}")
+        } else if k == 1u8 {
+            let pty = f.params[i].ty.to_u64()
+            let BirTypeNode.Slice { elem } = m.types[pty] else { fail BodyGap { reason: "gpu kernel @${c_name} slice parameter ${i} has a bad type" } }
+            let elem_ll = llvm_ty(m, mut memo, elem)
+            let bty = spirv_slice_buf_ty(elem_ll)
+            let suf = spirv_slice_buf_suffix(elem_ll)?
+            prep.push("  %hs${i} = call ${bty} @llvm.spv.resource.handlefrombinding.${suf}(i32 0, i32 ${bindings[i]}, i32 1, i32 0, ptr @.gpu_b${bindings[i]})\n")
+            prep.push("  %bp${i} = call ptr addrspace(11) @llvm.spv.resource.getpointer.p11.${suf}(${bty} %hs${i}, i32 0)\n")
+            prep.push("  %bl${i} = call i64 @__blood_gpu_param_u64(i32 ${param_binding}, i32 ${words[i]})\n")
+            args.push("ptr addrspace(11) %bp${i}")
+            args.push("i64 %bl${i}")
+        } else {
+            let pty = f.params[i].ty.to_u64()
+            let BirTypeNode.Scalar { scalar } = m.types[pty] else { fail BodyGap { reason: "bad scalar" } }
+            if scalar is BirScalar.I64 || scalar is BirScalar.U64 {
+                prep.push("  %w${i} = call i64 @__blood_gpu_param_u64(i32 ${param_binding}, i32 ${words[i]})\n")
+                args.push("i64 %w${i}")
+            } else {
+                prep.push("  %w${i} = call i32 @__blood_gpu_param_u32(i32 ${param_binding}, i32 ${words[i]})\n")
+                if scalar is BirScalar.F32 {
+                    prep.push("  %f${i} = bitcast i32 %w${i} to float\n")
+                    args.push("float %f${i}")
+                } else {
+                    args.push("i32 %w${i}")
+                }
+            }
+        }
+    }
+    let args_text = std.text.join(args, ", ")
+    let out: str = "define void @${c_name}() \"hlsl.shader\"=\"compute\" \"hlsl.numthreads\"=\"64,1,1\" {\nentry:\n"
+    for line in prep { out.push(line) }
+    out.push("  %r = call fastcc i8 ${fn_sym}(${args_text})\n  ret void\n}\n")
+    out
+}
+
+/// Emit the `amdgpu_kernel` entry `@<c_name>` for a device kernel, calling Blood's internal
+/// `fastcc` function. Leading `u64` parameters are kernel buffer bindings: each crosses as a
+/// global pointer (`ptr addrspace(1)`) and becomes the `i64` base address the body expects; the
+/// remaining parameters are scalar kernel arguments. The entry returns nothing.
+pub fn emit_amdgpu_kernel_wrapper(m: BirModule, f: BirFunction, abi: FnAbi, fn_sym: str, c_name: str) -> str fails { BodyGap } {
+    if abi.caller_site { fail BodyGap { reason: "gpu kernel @${c_name} declares a `requires` clause, which has no host caller site on device" } }
+    if !(m.types[f.return_type.to_u64()] is BirTypeNode.Unit) { fail BodyGap { reason: "gpu kernel @${c_name} must return ()" } }
+    if abi.params.len() != f.params.len() { fail BodyGap { reason: "gpu kernel @${c_name} ABI parameter count differs from its signature" } }
+    let n = f.params.len()
+    let buffers: u64 = 0u64
+    while buffers < n {
+        let pty = f.params[buffers].ty.to_u64()
+        if pty < m.types.len() && (m.types[pty] is BirTypeNode.Scalar { scalar: BirScalar.U64 }) { buffers += 1u64 } else { break }
+    }
+    let sig: Vec<str> = Vec.with_capacity(n)
+    let args: Vec<str> = Vec.with_capacity(n)
+    let prep: Vec<str> = Vec.with_capacity(buffers)
+    for i in 0u64..n {
+        let p = f.params[i]
+        let pty = p.ty.to_u64()
+        if pty >= m.types.len() { fail BodyGap { reason: "gpu kernel @${c_name} parameter ${i} has an unknown type" } }
+        let BirTypeNode.Scalar { scalar } = m.types[pty] else {
+            fail BodyGap { reason: "gpu kernel @${c_name} parameters must be `u64` buffer bindings followed by scalar values" }
+        }
+        if !(abi.params[i] is ParamAbi.Scalar { value: AbiValue.Scalar { scalar: abi_scalar } }) || abi_scalar != scalar {
+            fail BodyGap { reason: "gpu kernel @${c_name} parameter ${i} does not lower as a direct scalar" }
+        }
+        let ty = llvm_scalar(scalar)
+        if i < buffers {
+            sig.push("ptr addrspace(1) %a${i}")
+            prep.push("  %xi${i} = ptrtoint ptr addrspace(1) %a${i} to i64\n")
+            args.push("i64 %xi${i}")
+        } else {
+            sig.push("${ty} %p${i}")
+            args.push("${ty} %p${i}")
+        }
+    }
+    let sig_text = std.text.join(sig, ", ")
+    let args_text = std.text.join(args, ", ")
+    let out: str = "define amdgpu_kernel void @${c_name}(${sig_text}) #0 {\nentry:\n"
+    for line in prep { out.push(line) }
+    out.push("  %ret = call fastcc i8 ${fn_sym}(${args_text})\n  ret void\n}\n")
+    out
+}
+
 /// Whether an `@export` wrapper needs the full arena+frame wrapper (`Full`), a frame-only
 /// wrapper (`FrameOnly`: outside `uses_arena_cone`), or was proved outside both cones (`Lean`).
 /// A `FrameOnly` wrapper is meant to record `EXPORT_FRAME_ARENA_SKIP` in word 4 so unwind leaves
