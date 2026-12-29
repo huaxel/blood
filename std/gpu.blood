@@ -1844,11 +1844,6 @@ pub fn flush_trace() {
 
 // === AMDGCN / SPIR-V device primitives (GpuDev) ===
 
-/// `smem_*` addresses one workgroup's 4 KiB shared-memory window (1024 u32 words) and
-/// `smem32_*` a 32 KiB window (8192 u32 words); call `sync()` between writes and reads. A failed device bounds or overflow check records the
-/// failure through `set_trap_flag` and returns from the work-item.
-namespace std;
-
 @derive(Copy)
 @repr(transparent)
 priv struct GpuV4i32 {
@@ -1888,6 +1883,8 @@ priv extern service GpuDev {
     fn smem_st_u64(idx: i32, val: u64) = "__blood_gpu_smem_st_u64";
     fn smem_ld_half_f32(idx: i32) -> f32 = "__blood_gpu_smem_ld_half_f32";
     fn smem_st_half_f32(idx: i32, val: f32) = "__blood_gpu_smem_st_half_f32";
+    fn smem_ld_u32x4(idx: i32) -> GpuV4i32 = "__blood_gpu_smem_ld_u32x4_vec";
+    fn smem_st_u32x4(idx: i32, v: GpuV4i32) = "__blood_gpu_smem_st_u32x4_vec";
     fn smem16_ld_u32(idx: i32) -> u32 = "__blood_gpu_smem16_ld_u32";
     fn smem16_st_u32(idx: i32, val: u32) = "__blood_gpu_smem16_st_u32";
     fn smem16_ld_i32(idx: i32) -> i32 = "__blood_gpu_smem16_ld_i32";
@@ -1898,6 +1895,8 @@ priv extern service GpuDev {
     fn smem16_st_u64(idx: i32, val: u64) = "__blood_gpu_smem16_st_u64";
     fn smem16_ld_half_f32(idx: i32) -> f32 = "__blood_gpu_smem16_ld_half_f32";
     fn smem16_st_half_f32(idx: i32, val: f32) = "__blood_gpu_smem16_st_half_f32";
+    fn smem16_ld_u32x4(idx: i32) -> GpuV4i32 = "__blood_gpu_smem16_ld_u32x4_vec";
+    fn smem16_st_u32x4(idx: i32, v: GpuV4i32) = "__blood_gpu_smem16_st_u32x4_vec";
     fn smem32_ld_u32(idx: i32) -> u32 = "__blood_gpu_smem32_ld_u32";
     fn smem32_st_u32(idx: i32, val: u32) = "__blood_gpu_smem32_st_u32";
     fn smem32_ld_i32(idx: i32) -> i32 = "__blood_gpu_smem32_ld_i32";
@@ -1927,10 +1926,10 @@ priv extern service GpuDev {
 }
 
 /// This work-item's index in its workgroup (flattened x).
-pub fn std.gpu.tid() -> i32 { provide { GpuDev } { GpuDev.tid() } }
+pub fn tid() -> i32 { provide { GpuDev } { GpuDev.tid() } }
 
 /// The workgroup's x size.
-pub fn std.gpu.ntid() -> i32 { provide { GpuDev } { GpuDev.ntid() } }
+pub fn ntid() -> i32 { provide { GpuDev } { GpuDev.ntid() } }
 
 /// This workgroup's x index in the grid.
 
@@ -1942,24 +1941,24 @@ pub fn std.gpu.ntid() -> i32 { provide { GpuDev } { GpuDev.ntid() } }
 
 /// Declare the workgroup launch bounds for the enclosing kernel: `max_threads` threads per
 /// workgroup and at least `min_blocks` resident blocks.
-pub fn std.gpu.launch_bounds(max_threads: i32, min_blocks: i32) {
+pub fn launch_bounds(max_threads: i32, min_blocks: i32) {
     provide { GpuDev } { GpuDev.launch_bounds(max_threads, min_blocks) }
 }
 
 /// Load the u32 at element index `idx` from global buffer binding `base`.
-pub fn std.gpu.ld_u32(base: u64, idx: u64) -> u32 { provide { GpuDev } { GpuDev.ld_u32(base, idx) } }
+pub fn ld_u32(base: u64, idx: u64) -> u32 { provide { GpuDev } { GpuDev.ld_u32(base, idx) } }
 
 /// Store `val` as a u32 at element index `idx` in global buffer binding `base`.
-pub fn std.gpu.st_u32(base: u64, idx: u64, val: u32) { provide { GpuDev } { GpuDev.st_u32(base, idx, val) } }
+pub fn st_u32(base: u64, idx: u64, val: u32) { provide { GpuDev } { GpuDev.st_u32(base, idx, val) } }
 
 /// Load the u32 at byte offset `byte_idx` from global buffer binding `base` (unaligned).
-pub fn std.gpu.ld_u32_at(base: u64, byte_idx: u64) -> u32 { provide { GpuDev } { GpuDev.ld_u32_at(base, byte_idx) } }
+pub fn ld_u32_at(base: u64, byte_idx: u64) -> u32 { provide { GpuDev } { GpuDev.ld_u32_at(base, byte_idx) } }
 
 /// Load a 16-bit unsigned value at a 2-byte-aligned byte offset, zero-extended to u32.
-pub fn std.gpu.ld_u16_at(base: u64, byte_idx: u64) -> u32 { provide { GpuDev } { GpuDev.ld_u16_at(base, byte_idx) } }
+pub fn ld_u16_at(base: u64, byte_idx: u64) -> u32 { provide { GpuDev } { GpuDev.ld_u16_at(base, byte_idx) } }
 
 /// Four consecutive 32-bit words at a 4-byte-aligned byte offset.
-pub fn std.gpu.ld_u32x4_at(base: u64, byte_idx: u64) -> simd<i32, 4> {
+pub fn ld_u32x4_at(base: u64, byte_idx: u64) -> simd<i32, 4> {
     let lo = provide { GpuDev } { GpuDev.ld_u64_at(base, byte_idx) }
     let hi = provide { GpuDev } { GpuDev.ld_u64_at(base, byte_idx + 8u64) }
     std.simd.i32x4.from_array([
@@ -1971,7 +1970,7 @@ pub fn std.gpu.ld_u32x4_at(base: u64, byte_idx: u64) -> simd<i32, 4> {
 }
 
 /// Four consecutive 32-bit words at a 2-byte-aligned byte offset (ggml block scales).
-pub fn std.gpu.ld_u32x4_at2(base: u64, byte_idx: u64) -> simd<i32, 4> {
+pub fn ld_u32x4_at2(base: u64, byte_idx: u64) -> simd<i32, 4> {
     let lo = provide { GpuDev } { GpuDev.ld_u64_at2(base, byte_idx) }
     let hi = provide { GpuDev } { GpuDev.ld_u64_at2(base, byte_idx + 8u64) }
     std.simd.i32x4.from_array([
@@ -1983,7 +1982,7 @@ pub fn std.gpu.ld_u32x4_at2(base: u64, byte_idx: u64) -> simd<i32, 4> {
 }
 
 /// Eight consecutive 32-bit words at a 16-byte-aligned byte offset.
-pub fn std.gpu.ld_u32x8_at(base: u64, byte_idx: u64) -> simd<i32, 8> {
+pub fn ld_u32x8_at(base: u64, byte_idx: u64) -> simd<i32, 8> {
     let lo = std.gpu.ld_u32x4_at(base, byte_idx)
     let hi = std.gpu.ld_u32x4_at(base, byte_idx + 16u64)
     std.simd.i32x8.from_array([
@@ -1993,31 +1992,31 @@ pub fn std.gpu.ld_u32x8_at(base: u64, byte_idx: u64) -> simd<i32, 8> {
 }
 
 /// Signed 4x8-bit dot product: sum of four signed byte products of `a` and `b`, plus `c`.
-pub fn std.gpu.sdot4(a: u32, b: u32, c: i32) -> i32 { provide { GpuDev } { GpuDev.sdot4(a, b, c) } }
+pub fn sdot4(a: u32, b: u32, c: i32) -> i32 { provide { GpuDev } { GpuDev.sdot4(a, b, c) } }
 
 /// Load the byte at byte index `idx` from global buffer binding `base`, zero-extended.
-pub fn std.gpu.ld_byte(base: u64, idx: u64) -> u32 { provide { GpuDev } { GpuDev.ld_byte(base, idx) } }
+pub fn ld_byte(base: u64, idx: u64) -> u32 { provide { GpuDev } { GpuDev.ld_byte(base, idx) } }
 
 /// Load the i32 at element index `idx` from global buffer binding `base`.
-pub fn std.gpu.ld_i32(base: u64, idx: u64) -> i32 { provide { GpuDev } { GpuDev.ld_i32(base, idx) } }
+pub fn ld_i32(base: u64, idx: u64) -> i32 { provide { GpuDev } { GpuDev.ld_i32(base, idx) } }
 
 /// Store `val` as an i32 at element index `idx` in global buffer binding `base`.
-pub fn std.gpu.st_i32(base: u64, idx: u64, val: i32) { provide { GpuDev } { GpuDev.st_i32(base, idx, val) } }
+pub fn st_i32(base: u64, idx: u64, val: i32) { provide { GpuDev } { GpuDev.st_i32(base, idx, val) } }
 
 /// Load the f32 at element index `idx` from global buffer binding `base`.
-pub fn std.gpu.ld_f32(base: u64, idx: u64) -> f32 { provide { GpuDev } { GpuDev.ld_f32(base, idx) } }
+pub fn ld_f32(base: u64, idx: u64) -> f32 { provide { GpuDev } { GpuDev.ld_f32(base, idx) } }
 
 /// Store `val` as an f32 at element index `idx` in global buffer binding `base`.
-pub fn std.gpu.st_f32(base: u64, idx: u64, val: f32) { provide { GpuDev } { GpuDev.st_f32(base, idx, val) } }
+pub fn st_f32(base: u64, idx: u64, val: f32) { provide { GpuDev } { GpuDev.st_f32(base, idx, val) } }
 
 /// Store `val` as an f16 at half index `idx` in global buffer binding `base`.
-pub fn std.gpu.st_half_f32(base: u64, idx: u64, val: f32) { provide { GpuDev } { GpuDev.st_half_f32(base, idx, val) } }
+pub fn st_half_f32(base: u64, idx: u64, val: f32) { provide { GpuDev } { GpuDev.st_half_f32(base, idx, val) } }
 
 /// Store `val` as a u64 at element index `idx` in global buffer binding `base`.
-pub fn std.gpu.st_u64(base: u64, idx: u64, val: u64) { provide { GpuDev } { GpuDev.st_u64(base, idx, val) } }
+pub fn st_u64(base: u64, idx: u64, val: u64) { provide { GpuDev } { GpuDev.st_u64(base, idx, val) } }
 
 /// Store four consecutive f32 values at element index `idx` in global buffer binding `base`.
-pub fn std.gpu.st_f32x4(base: u64, idx: u64, val: simd<f32, 4>) {
+pub fn st_f32x4(base: u64, idx: u64, val: simd<f32, 4>) {
     let q = idx / 2u64
     let lo = val.lane(0u64).to_bits().to_u64() | (val.lane(1u64).to_bits().to_u64() << 32u64)
     let hi = val.lane(2u64).to_bits().to_u64() | (val.lane(3u64).to_bits().to_u64() << 32u64)
@@ -2026,144 +2025,124 @@ pub fn std.gpu.st_f32x4(base: u64, idx: u64, val: simd<f32, 4>) {
 }
 
 /// Load the half-precision f16 at element index `idx` from global buffer binding `base`, widened to f32.
-pub fn std.gpu.ld_half_f32(base: u64, idx: u64) -> f32 { provide { GpuDev } { GpuDev.ld_half_f32(base, idx) } }
+pub fn ld_half_f32(base: u64, idx: u64) -> f32 { provide { GpuDev } { GpuDev.ld_half_f32(base, idx) } }
 
 /// Load the u32 shared-memory word at `idx` (0..1023).
-pub fn std.gpu.smem_ld_u32(idx: i32) -> u32 { provide { GpuDev } { GpuDev.smem_ld_u32(idx) } }
+pub fn smem_ld_u32(idx: i32) -> u32 { provide { GpuDev } { GpuDev.smem_ld_u32(idx) } }
 
 /// Store the u32 shared-memory word at `idx` (0..1023).
-pub fn std.gpu.smem_st_u32(idx: i32, val: u32) { provide { GpuDev } { GpuDev.smem_st_u32(idx, val) } }
+pub fn smem_st_u32(idx: i32, val: u32) { provide { GpuDev } { GpuDev.smem_st_u32(idx, val) } }
 
 /// Load the i32 shared-memory word at `idx` (0..1023).
-pub fn std.gpu.smem_ld_i32(idx: i32) -> i32 { provide { GpuDev } { GpuDev.smem_ld_i32(idx) } }
+pub fn smem_ld_i32(idx: i32) -> i32 { provide { GpuDev } { GpuDev.smem_ld_i32(idx) } }
 
 /// Store the i32 shared-memory word at `idx` (0..1023).
-pub fn std.gpu.smem_st_i32(idx: i32, val: i32) { provide { GpuDev } { GpuDev.smem_st_i32(idx, val) } }
+pub fn smem_st_i32(idx: i32, val: i32) { provide { GpuDev } { GpuDev.smem_st_i32(idx, val) } }
 
 /// Load the f32 shared-memory word at `idx` (0..1023).
-pub fn std.gpu.smem_ld_f32(idx: i32) -> f32 { provide { GpuDev } { GpuDev.smem_ld_f32(idx) } }
+pub fn smem_ld_f32(idx: i32) -> f32 { provide { GpuDev } { GpuDev.smem_ld_f32(idx) } }
 
 /// Store the f32 shared-memory word at `idx` (0..1023).
-pub fn std.gpu.smem_st_f32(idx: i32, val: f32) { provide { GpuDev } { GpuDev.smem_st_f32(idx, val) } }
+pub fn smem_st_f32(idx: i32, val: f32) { provide { GpuDev } { GpuDev.smem_st_f32(idx, val) } }
 
 /// Load the u64 shared-memory word at `idx` (0..511).
-pub fn std.gpu.smem_ld_u64(idx: i32) -> u64 { provide { GpuDev } { GpuDev.smem_ld_u64(idx) } }
+pub fn smem_ld_u64(idx: i32) -> u64 { provide { GpuDev } { GpuDev.smem_ld_u64(idx) } }
 
 /// Store the u64 shared-memory word at `idx` (0..511).
-pub fn std.gpu.smem_st_u64(idx: i32, val: u64) { provide { GpuDev } { GpuDev.smem_st_u64(idx, val) } }
+pub fn smem_st_u64(idx: i32, val: u64) { provide { GpuDev } { GpuDev.smem_st_u64(idx, val) } }
 
 /// Load the f16 shared-memory half at `idx` (0..2047), widened to f32.
-pub fn std.gpu.smem_ld_half_f32(idx: i32) -> f32 { provide { GpuDev } { GpuDev.smem_ld_half_f32(idx) } }
+pub fn smem_ld_half_f32(idx: i32) -> f32 { provide { GpuDev } { GpuDev.smem_ld_half_f32(idx) } }
 
 /// Store `val` as an f16 shared-memory half at `idx` (0..2047).
-pub fn std.gpu.smem_st_half_f32(idx: i32, val: f32) { provide { GpuDev } { GpuDev.smem_st_half_f32(idx, val) } }
+pub fn smem_st_half_f32(idx: i32, val: f32) { provide { GpuDev } { GpuDev.smem_st_half_f32(idx, val) } }
 
 /// Load four consecutive u32 shared-memory words starting at word index `idx`.
-pub fn std.gpu.smem_ld_u32x4(idx: i32) -> simd<i32, 4> {
-    let q = idx >> 1
-    let lo = provide { GpuDev } { GpuDev.smem_ld_u64(q) }
-    let hi = provide { GpuDev } { GpuDev.smem_ld_u64(q + 1i32) }
-    std.simd.i32x4.from_array([
-        (lo & 0xFFFF_FFFFu64).to_u32().to_i32(),
-        (lo >> 32u64).to_u32().to_i32(),
-        (hi & 0xFFFF_FFFFu64).to_u32().to_i32(),
-        (hi >> 32u64).to_u32().to_i32(),
-    ])
+pub fn smem_ld_u32x4(idx: i32) -> simd<i32, 4> {
+    let r = provide { GpuDev } { GpuDev.smem_ld_u32x4(idx) }
+    r.v
 }
 
 /// Store four consecutive u32 shared-memory words starting at word index `idx`.
-pub fn std.gpu.smem_st_u32x4(idx: i32, v: simd<i32, 4>) {
-    let q = idx >> 1
-    let lo = v.lane(0u64).to_u32().to_u64() | (v.lane(1u64).to_u32().to_u64() << 32u64)
-    let hi = v.lane(2u64).to_u32().to_u64() | (v.lane(3u64).to_u32().to_u64() << 32u64)
-    provide { GpuDev } { GpuDev.smem_st_u64(q, lo) }
-    provide { GpuDev } { GpuDev.smem_st_u64(q + 1i32, hi) }
+pub fn smem_st_u32x4(idx: i32, v: simd<i32, 4>) {
+    let r = GpuV4i32 { v: v }
+    provide { GpuDev } { GpuDev.smem_st_u32x4(idx, r) }
 }
 
 /// Load the u32 from the 16 KiB shared-memory window at `idx` (0..4095).
-pub fn std.gpu.smem16_ld_u32(idx: i32) -> u32 { provide { GpuDev } { GpuDev.smem16_ld_u32(idx) } }
+pub fn smem16_ld_u32(idx: i32) -> u32 { provide { GpuDev } { GpuDev.smem16_ld_u32(idx) } }
 
 /// Store the u32 into the 16 KiB shared-memory window at `idx` (0..4095).
-pub fn std.gpu.smem16_st_u32(idx: i32, val: u32) { provide { GpuDev } { GpuDev.smem16_st_u32(idx, val) } }
+pub fn smem16_st_u32(idx: i32, val: u32) { provide { GpuDev } { GpuDev.smem16_st_u32(idx, val) } }
 
 /// Load the i32 from the 16 KiB shared-memory window at `idx` (0..4095).
-pub fn std.gpu.smem16_ld_i32(idx: i32) -> i32 { provide { GpuDev } { GpuDev.smem16_ld_i32(idx) } }
+pub fn smem16_ld_i32(idx: i32) -> i32 { provide { GpuDev } { GpuDev.smem16_ld_i32(idx) } }
 
 /// Store the i32 into the 16 KiB shared-memory window at `idx` (0..4095).
-pub fn std.gpu.smem16_st_i32(idx: i32, val: i32) { provide { GpuDev } { GpuDev.smem16_st_i32(idx, val) } }
+pub fn smem16_st_i32(idx: i32, val: i32) { provide { GpuDev } { GpuDev.smem16_st_i32(idx, val) } }
 
 /// Load the f32 from the 16 KiB shared-memory window at `idx` (0..4095).
-pub fn std.gpu.smem16_ld_f32(idx: i32) -> f32 { provide { GpuDev } { GpuDev.smem16_ld_f32(idx) } }
+pub fn smem16_ld_f32(idx: i32) -> f32 { provide { GpuDev } { GpuDev.smem16_ld_f32(idx) } }
 
 /// Store the f32 into the 16 KiB shared-memory window at `idx` (0..4095).
-pub fn std.gpu.smem16_st_f32(idx: i32, val: f32) { provide { GpuDev } { GpuDev.smem16_st_f32(idx, val) } }
+pub fn smem16_st_f32(idx: i32, val: f32) { provide { GpuDev } { GpuDev.smem16_st_f32(idx, val) } }
 
 /// Load the u64 from the 16 KiB shared-memory window at `idx` (0..2047).
-pub fn std.gpu.smem16_ld_u64(idx: i32) -> u64 { provide { GpuDev } { GpuDev.smem16_ld_u64(idx) } }
+pub fn smem16_ld_u64(idx: i32) -> u64 { provide { GpuDev } { GpuDev.smem16_ld_u64(idx) } }
 
 /// Store the u64 into the 16 KiB shared-memory window at `idx` (0..2047).
-pub fn std.gpu.smem16_st_u64(idx: i32, val: u64) { provide { GpuDev } { GpuDev.smem16_st_u64(idx, val) } }
+pub fn smem16_st_u64(idx: i32, val: u64) { provide { GpuDev } { GpuDev.smem16_st_u64(idx, val) } }
 
 /// Load the f16 from the 16 KiB shared-memory window at `idx` (0..8191), widened to f32.
-pub fn std.gpu.smem16_ld_half_f32(idx: i32) -> f32 { provide { GpuDev } { GpuDev.smem16_ld_half_f32(idx) } }
+pub fn smem16_ld_half_f32(idx: i32) -> f32 { provide { GpuDev } { GpuDev.smem16_ld_half_f32(idx) } }
 
 /// Store `val` as an f16 into the 16 KiB shared-memory window at `idx` (0..8191).
-pub fn std.gpu.smem16_st_half_f32(idx: i32, val: f32) { provide { GpuDev } { GpuDev.smem16_st_half_f32(idx, val) } }
+pub fn smem16_st_half_f32(idx: i32, val: f32) { provide { GpuDev } { GpuDev.smem16_st_half_f32(idx, val) } }
 
 /// Load four consecutive u32 words from the 16 KiB shared-memory window at word index `idx`.
-pub fn std.gpu.smem16_ld_u32x4(idx: i32) -> simd<i32, 4> {
-    let q = idx >> 1
-    let lo = provide { GpuDev } { GpuDev.smem16_ld_u64(q) }
-    let hi = provide { GpuDev } { GpuDev.smem16_ld_u64(q + 1i32) }
-    std.simd.i32x4.from_array([
-        (lo & 0xFFFF_FFFFu64).to_u32().to_i32(),
-        (lo >> 32u64).to_u32().to_i32(),
-        (hi & 0xFFFF_FFFFu64).to_u32().to_i32(),
-        (hi >> 32u64).to_u32().to_i32(),
-    ])
+pub fn smem16_ld_u32x4(idx: i32) -> simd<i32, 4> {
+    let r = provide { GpuDev } { GpuDev.smem16_ld_u32x4(idx) }
+    r.v
 }
 
 /// Store four consecutive u32 words into the 16 KiB shared-memory window at word index `idx`.
-pub fn std.gpu.smem16_st_u32x4(idx: i32, v: simd<i32, 4>) {
-    let q = idx >> 1
-    let lo = v.lane(0u64).to_u32().to_u64() | (v.lane(1u64).to_u32().to_u64() << 32u64)
-    let hi = v.lane(2u64).to_u32().to_u64() | (v.lane(3u64).to_u32().to_u64() << 32u64)
-    provide { GpuDev } { GpuDev.smem16_st_u64(q, lo) }
-    provide { GpuDev } { GpuDev.smem16_st_u64(q + 1i32, hi) }
+pub fn smem16_st_u32x4(idx: i32, v: simd<i32, 4>) {
+    let r = GpuV4i32 { v: v }
+    provide { GpuDev } { GpuDev.smem16_st_u32x4(idx, r) }
 }
 
 /// Load the u32 from the 32 KiB shared-memory window at `idx` (0..8191).
-pub fn std.gpu.smem32_ld_u32(idx: i32) -> u32 { provide { GpuDev } { GpuDev.smem32_ld_u32(idx) } }
+pub fn smem32_ld_u32(idx: i32) -> u32 { provide { GpuDev } { GpuDev.smem32_ld_u32(idx) } }
 
 /// Store the u32 into the 32 KiB shared-memory window at `idx` (0..8191).
-pub fn std.gpu.smem32_st_u32(idx: i32, val: u32) { provide { GpuDev } { GpuDev.smem32_st_u32(idx, val) } }
+pub fn smem32_st_u32(idx: i32, val: u32) { provide { GpuDev } { GpuDev.smem32_st_u32(idx, val) } }
 
 /// Load the i32 from the 32 KiB shared-memory window at `idx` (0..8191).
-pub fn std.gpu.smem32_ld_i32(idx: i32) -> i32 { provide { GpuDev } { GpuDev.smem32_ld_i32(idx) } }
+pub fn smem32_ld_i32(idx: i32) -> i32 { provide { GpuDev } { GpuDev.smem32_ld_i32(idx) } }
 
 /// Store the i32 into the 32 KiB shared-memory window at `idx` (0..8191).
-pub fn std.gpu.smem32_st_i32(idx: i32, val: i32) { provide { GpuDev } { GpuDev.smem32_st_i32(idx, val) } }
+pub fn smem32_st_i32(idx: i32, val: i32) { provide { GpuDev } { GpuDev.smem32_st_i32(idx, val) } }
 
 /// Load the f32 from the 32 KiB shared-memory window at `idx` (0..8191).
-pub fn std.gpu.smem32_ld_f32(idx: i32) -> f32 { provide { GpuDev } { GpuDev.smem32_ld_f32(idx) } }
+pub fn smem32_ld_f32(idx: i32) -> f32 { provide { GpuDev } { GpuDev.smem32_ld_f32(idx) } }
 
 /// Store the f32 into the 32 KiB shared-memory window at `idx` (0..8191).
-pub fn std.gpu.smem32_st_f32(idx: i32, val: f32) { provide { GpuDev } { GpuDev.smem32_st_f32(idx, val) } }
+pub fn smem32_st_f32(idx: i32, val: f32) { provide { GpuDev } { GpuDev.smem32_st_f32(idx, val) } }
 
 /// Load the u64 from the 32 KiB shared-memory window at `idx` (0..4095).
-pub fn std.gpu.smem32_ld_u64(idx: i32) -> u64 { provide { GpuDev } { GpuDev.smem32_ld_u64(idx) } }
+pub fn smem32_ld_u64(idx: i32) -> u64 { provide { GpuDev } { GpuDev.smem32_ld_u64(idx) } }
 
 /// Store the u64 into the 32 KiB shared-memory window at `idx` (0..4095).
-pub fn std.gpu.smem32_st_u64(idx: i32, val: u64) { provide { GpuDev } { GpuDev.smem32_st_u64(idx, val) } }
+pub fn smem32_st_u64(idx: i32, val: u64) { provide { GpuDev } { GpuDev.smem32_st_u64(idx, val) } }
 
 /// Load the f16 from the 32 KiB shared-memory window at `idx` (0..16383), widened to f32.
-pub fn std.gpu.smem32_ld_half_f32(idx: i32) -> f32 { provide { GpuDev } { GpuDev.smem32_ld_half_f32(idx) } }
+pub fn smem32_ld_half_f32(idx: i32) -> f32 { provide { GpuDev } { GpuDev.smem32_ld_half_f32(idx) } }
 
 /// Store `val` as an f16 into the 32 KiB shared-memory window at `idx` (0..16383).
-pub fn std.gpu.smem32_st_half_f32(idx: i32, val: f32) { provide { GpuDev } { GpuDev.smem32_st_half_f32(idx, val) } }
+pub fn smem32_st_half_f32(idx: i32, val: f32) { provide { GpuDev } { GpuDev.smem32_st_half_f32(idx, val) } }
 
 /// Load four consecutive f32 values from the 32 KiB shared-memory window at word index `idx`.
-pub fn std.gpu.smem32_ld_f32x4(idx: i32) -> simd<f32, 4> {
+pub fn smem32_ld_f32x4(idx: i32) -> simd<f32, 4> {
     let boff = idx << 2
     let lo = provide { GpuDev } { GpuDev.smem32_ld_u64_at(boff) }
     let hi = provide { GpuDev } { GpuDev.smem32_ld_u64_at(boff + 8) }
@@ -2176,7 +2155,7 @@ pub fn std.gpu.smem32_ld_f32x4(idx: i32) -> simd<f32, 4> {
 }
 
 /// Load eight consecutive f32 values from the 32 KiB shared-memory window at word index `idx`.
-pub fn std.gpu.smem32_ld_f32x8(idx: i32) -> simd<f32, 8> {
+pub fn smem32_ld_f32x8(idx: i32) -> simd<f32, 8> {
     let boff = idx << 2
     let w0 = provide { GpuDev } { GpuDev.smem32_ld_u64_at(boff) }
     let w1 = provide { GpuDev } { GpuDev.smem32_ld_u64_at(boff + 8) }
@@ -2195,48 +2174,48 @@ pub fn std.gpu.smem32_ld_f32x8(idx: i32) -> simd<f32, 8> {
 }
 
 /// Load four consecutive u32 words from the 32 KiB shared-memory window at word index `idx`.
-pub fn std.gpu.smem32_ld_u32x4(idx: i32) -> simd<i32, 4> {
+pub fn smem32_ld_u32x4(idx: i32) -> simd<i32, 4> {
     let r = provide { GpuDev } { GpuDev.smem32_ld_u32x4(idx) }
     r.v
 }
 
 /// Store four consecutive u32 words into the 32 KiB shared-memory window at word index `idx`.
-pub fn std.gpu.smem32_st_u32x4(idx: i32, v: simd<i32, 4>) {
+pub fn smem32_st_u32x4(idx: i32, v: simd<i32, 4>) {
     let r = GpuV4i32 { v: v }
     provide { GpuDev } { GpuDev.smem32_st_u32x4(idx, r) }
 }
 
 /// IEEE-754 single-precision division.
-pub fn std.gpu.fdiv_f32(a: f32, b: f32) -> f32 { provide { GpuDev } { GpuDev.fdiv_f32(a, b) } }
+pub fn fdiv_f32(a: f32, b: f32) -> f32 { provide { GpuDev } { GpuDev.fdiv_f32(a, b) } }
 
 /// IEEE-754 single-precision square root.
-pub fn std.gpu.sqrt_f32(a: f32) -> f32 { provide { GpuDev } { GpuDev.sqrt_f32(a) } }
+pub fn sqrt_f32(a: f32) -> f32 { provide { GpuDev } { GpuDev.sqrt_f32(a) } }
 
 /// IEEE-754 single-precision reciprocal square root.
 
 /// Single-precision `2^a` (hardware `exp2`; Vulkan allows 2 ulp).
-pub fn std.gpu.exp2_f32(a: f32) -> f32 { provide { GpuDev } { GpuDev.exp2_f32(a) } }
+pub fn exp2_f32(a: f32) -> f32 { provide { GpuDev } { GpuDev.exp2_f32(a) } }
 
 /// Choose where a failed device bounds or integer-overflow check records failure: store 1u32
 /// at element index `idx` of buffer binding `base` (the same `u64` binding as `ld_*`), then
 /// return from the work-item. Call once at kernel entry; without it the trap returns without
 /// writing.
-pub fn std.gpu.set_trap_flag(base: u64, idx: u64) { provide { GpuDev } { GpuDev.set_trap_flag(base, idx) } }
+pub fn set_trap_flag(base: u64, idx: u64) { provide { GpuDev } { GpuDev.set_trap_flag(base, idx) } }
 
 /// Sum `v` over every lane of this wave/subgroup.
-pub fn std.gpu.wave_sum_u32(v: u32) -> u32 { provide { GpuDev } { GpuDev.wave_sum_u32(v) } }
+pub fn wave_sum_u32(v: u32) -> u32 { provide { GpuDev } { GpuDev.wave_sum_u32(v) } }
 
 /// Read the value held by `lane` of this wave/subgroup, on every lane.
-pub fn std.gpu.wave_readlane_u32(v: u32, lane: i32) -> u32 { provide { GpuDev } { GpuDev.wave_readlane_u32(v, lane) } }
+pub fn wave_readlane_u32(v: u32, lane: i32) -> u32 { provide { GpuDev } { GpuDev.wave_readlane_u32(v, lane) } }
 
 /// Ballot `pred` across this wave/subgroup: bit `i` is lane `i`'s predicate (low 32 lanes).
-pub fn std.gpu.wave_ballot_u32(pred: bool) -> u32 { provide { GpuDev } { GpuDev.wave_ballot_u32(pred) } }
+pub fn wave_ballot_u32(pred: bool) -> u32 { provide { GpuDev } { GpuDev.wave_ballot_u32(pred) } }
 
 /// Whether any lane of this wave/subgroup has `pred` true.
-pub fn std.gpu.wave_any(pred: bool) -> bool { provide { GpuDev } { GpuDev.wave_any(pred) } }
+pub fn wave_any(pred: bool) -> bool { provide { GpuDev } { GpuDev.wave_any(pred) } }
 
 /// Whether every active lane of this wave/subgroup has `pred` true.
-pub fn std.gpu.wave_all(pred: bool) -> bool { provide { GpuDev } { GpuDev.wave_all(pred) } }
+pub fn wave_all(pred: bool) -> bool { provide { GpuDev } { GpuDev.wave_all(pred) } }
 
 /// Reinterpret a 32-bit word as two `f16` lanes (low half first).
 @inline(always) pub fn std.gpu.f16x2_from_bits_u32(x: u32) -> simd<f16, 2> {
@@ -2253,18 +2232,18 @@ pub fn std.gpu.wave_all(pred: bool) -> bool { provide { GpuDev } { GpuDev.wave_a
 }
 
 /// Permute the bytes of `v` with the AMDGCN `v_perm_b32` control words `a` and `b`.
-pub fn std.gpu.wave_perm_u32(v: u32, a: u32, b: u32) -> u32 { provide { GpuDev } { GpuDev.wave_perm_u32(v, a, b) } }
+pub fn wave_perm_u32(v: u32, a: u32, b: u32) -> u32 { provide { GpuDev } { GpuDev.wave_perm_u32(v, a, b) } }
 
 /// Exchange `v` with the partner lane in the other 16-lane half-wave (AMDGCN `v_permlanex16`).
-pub fn std.gpu.wave_permlanex16_u32(v: u32) -> u32 { provide { GpuDev } { GpuDev.wave_permlanex16_u32(v) } }
+pub fn wave_permlanex16_u32(v: u32) -> u32 { provide { GpuDev } { GpuDev.wave_permlanex16_u32(v) } }
 
 /// 16x16x16 f16 matrix multiply-accumulate: `a` and `b` are 16-lane f16 fragments, `c` is the
 /// 8-lane f32 accumulator; returns the updated accumulator. AMDGCN (`gfx11` WMMA) only.
-pub fn std.gpu.wmma_f16_f32(a: simd<f16, 16>, b: simd<f16, 16>, c: simd<f32, 8>) -> simd<f32, 8> = @intrinsic("gpu_wmma_f16_f32");
+pub fn wmma_f16_f32(a: simd<f16, 16>, b: simd<f16, 16>, c: simd<f32, 8>) -> simd<f32, 8> = @intrinsic("gpu_wmma_f16_f32");
 
 /// 16x16x16 unsigned i8 matrix multiply-accumulate: `a` and `b` are 4-lane i32 fragments (16 i8
 /// lanes packed), `c` is the 8-lane i32 accumulator; returns the updated accumulator. AMDGCN only.
-pub fn std.gpu.wmma_i8_i32(a: simd<i32, 4>, b: simd<i32, 4>, c: simd<i32, 8>) -> simd<i32, 8> = @intrinsic("gpu_wmma_i8_i32");
+pub fn wmma_i8_i32(a: simd<i32, 4>, b: simd<i32, 4>, c: simd<i32, 8>) -> simd<i32, 8> = @intrinsic("gpu_wmma_i8_i32");
 /// 16x16x16 BF16 matrix multiply-accumulate: `a`/`b` are 16-lane bf16 bit patterns (`i16`),
 /// `c` is the 8-lane f32 accumulator. AMDGCN only.
-pub fn std.gpu.wmma_bf16_f32(a: simd<i16, 16>, b: simd<i16, 16>, c: simd<f32, 8>) -> simd<f32, 8> = @intrinsic("gpu_wmma_bf16_f32");
+pub fn wmma_bf16_f32(a: simd<i16, 16>, b: simd<i16, 16>, c: simd<f32, 8>) -> simd<f32, 8> = @intrinsic("gpu_wmma_bf16_f32");

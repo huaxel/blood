@@ -2002,24 +2002,38 @@ priv fn spirv_compile_ir(ir_dir: str, triple: str, out: str) -> Result<(), str> 
     try { blood.drive_core.ensure_parent_dir(out)? } catch {
         std.os.Errno { .. } => return Result.Err("cannot create the directory for $out"),
     }
+    let tmp = "${out}.tmp"
+    defer { let _ = (try std.sys.Fs.remove(tmp)).ok() }
     let llc_argv: Vec<str> = [
         "llc", "-O2", "-disable-lsr", "-disable-machine-cse", "-filetype=obj",
         "-mtriple=${triple}",
-        opt_ll, "-o", out.clone(),
+        opt_ll, "-o", tmp.clone(),
     ]
     match spirv_run(move llc_argv, "llc") {
-        Result.Ok(()) => match spirv_fix_barrier_semantics(out) {
-            Result.Ok(()) => match spirv_ensure_variable_pointers(out) {
-                Result.Ok(()) => match spirv_mark_no_contraction(out) {
-                    Result.Ok(()) => spirv_strip_linkage(out),
-                    Result.Err(text) => Result.Err(text),
+        Result.Ok(()) => match spirv_fix_barrier_semantics(tmp) {
+            Result.Ok(()) => match spirv_ensure_variable_pointers(tmp) {
+                Result.Ok(()) => match spirv_mark_no_contraction(tmp) {
+                    Result.Ok(()) => match spirv_strip_linkage(tmp) {
+                        Result.Ok(()) => ()
+                        Result.Err(text) => return Result.Err(text),
+                    },
+                    Result.Err(text) => return Result.Err(text),
                 },
-                Result.Err(text) => Result.Err(text),
+                Result.Err(text) => return Result.Err(text),
             },
-            Result.Err(text) => Result.Err(text),
+            Result.Err(text) => return Result.Err(text),
         },
-        Result.Err(text) => Result.Err(text),
+        Result.Err(text) => return Result.Err(text),
     }
+    let val_argv: Vec<str> = ["spirv-val", "--target-env", "vulkan1.3", tmp.clone()]
+    match spirv_run(move val_argv, "spirv-val") {
+        Result.Ok(()) => ()
+        Result.Err(text) => return Result.Err(text),
+    }
+    try { std.sys.Fs.rename(tmp, out)? } catch {
+        std.sys.IoError { .. } => return Result.Err("cannot move SPIR-V output to $out"),
+    }
+    Result.Ok(())
 }
 
 /// LLVM 22's SPIR-V backend lowers `llvm.fshl` to an exported `spirv.llvm_fshl_i32` helper
@@ -2304,7 +2318,7 @@ priv fn spirv_run(move argv: Vec<str>, what: str) -> Result<(), str> needs { std
             }
             Result.Ok(())
         } catch {
-            std.sys.IoError { .. } => Result.Err("could not run SPIR-V $what (put LLVM 22 `$what` on PATH)"),
+            std.sys.IoError { .. } => Result.Err("could not run SPIR-V $what (put `$what` on PATH)"),
         }
     }
 }

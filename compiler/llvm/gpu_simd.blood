@@ -1356,7 +1356,12 @@ pub fn gpu_simd_lower(ir: str, target: LlvmTarget) -> Result<str, GpuSimdError> 
             return Result.Err(GpuSimdError { reason: "gpu simd: vector width ${width} must be a power of two <= 32" })
         }
         let rewritten = gs_rewrite_fn(body, width, target)?
-        for l in rewritten { out.push(l.clone()) }
+        for l in rewritten {
+            if !gs_is_subgroup_line(l, sg_names) && gs_find_vec(l) is Option.Some((_, _, _, _)) {
+                return Result.Err(GpuSimdError { reason: "gpu simd: unsupported vector pattern remains: ${l}" })
+            }
+            out.push(l.clone())
+        }
         used = true
         i = j + 1u64
     }

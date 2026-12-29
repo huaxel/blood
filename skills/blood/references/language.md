@@ -516,7 +516,7 @@ bounds/overflow check as `1u32` at element `idx` of binding `base` before return
 `--target spirv-unknown-vulkan` emits a Vulkan compute module (`.spv`) with descriptor set 0
 buffer bindings and a parameter buffer at binding `nb`; float ops are marked `NoContraction`
 and f32 `/` and `sqrt` use correctly rounded f64 helpers (`Float64` capability) (requires
-LLVM 22 `llc`, `llvm-link`, and `opt` on `PATH`). On SPIR-V targets, `simd<T, N>` vectors
+LLVM 22 `llc`, `llvm-link`, and `opt` plus `spirv-val` on `PATH`). On SPIR-V targets, `simd<T, N>` vectors
 lower to one element per GPU lane (group width `N`, a power of two `<= 32`): element-wise ops
 become scalar ops on the thread's own lane, `extractelement`/`shufflevector` become subgroup
 lane reads, `insertelement` becomes a lane select, mask `bitcast`/`reduce.or`/`reduce.and`

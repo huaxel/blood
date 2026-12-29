@@ -29,7 +29,7 @@ The compiler reads every target from `TARGET_PROFILES` in
 | `watchos-sim-arm64` | `arm64-apple-watchos10.4-simulator` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK) |
 | `android-arm64` | `aarch64-unknown-linux-android28` | `exe`, `cdylib`, `dylib`, `ir` | Cross-compile (Android NDK API 28+, no `staticlib`) |
 | `amdgcn-amdhsa` | `amdgcn-amd-amdhsa` | `exe`, `ir` | AMDGCN GPU code object / HSACO; `@gpu_kernel` + `std.gpu` (wave ops, gfx11 f16/bf16/i8 WMMA); pick the GPU with `--cpu` (e.g. `gfx1151`); needs ROCm Clang and `ld.lld` |
-| `spirv-vulkan` | `spirv-unknown-vulkan` | `exe`, `ir` | Vulkan SPIR-V compute module (also accepts `spirv64-unknown-vulkan` and `spirv1.6-unknown-vulkan1.3-compute`); `@gpu_kernel` + `std.gpu`; slices, checked arithmetic/casts/NaN lowered, `simd<T, N>` lane lowering, device traps via `std.gpu.set_trap_flag`; WMMA fails closed (no cooperative-matrix lowering); float ops marked `NoContraction`, f32 `/` and `sqrt` lowered to exact f64 helpers (`Float64` capability); needs LLVM 22 `llc`, `llvm-link`, and `opt` on `PATH` |
+| `spirv-vulkan` | `spirv-unknown-vulkan` | `exe`, `ir` | Vulkan SPIR-V compute module (also accepts `spirv64-unknown-vulkan` and `spirv1.6-unknown-vulkan1.3-compute`); `@gpu_kernel` + `std.gpu`; slices, checked arithmetic/casts/NaN lowered, `simd<T, N>` lane lowering, device traps via `std.gpu.set_trap_flag`; WMMA fails closed (no cooperative-matrix lowering); float ops marked `NoContraction`, f32 `/` and `sqrt` lowered to exact f64 helpers (`Float64` capability); needs LLVM 22 `llc`, `llvm-link`, and `opt` plus `spirv-val` on `PATH` |
 
 ## Other accepted spellings
 

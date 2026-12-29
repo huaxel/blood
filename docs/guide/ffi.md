@@ -96,7 +96,7 @@ is decorated `NoContraction` (matching Blood's host `-ffp-contract=off` semantic
 f32 `/` and `sqrt` lower to correctly rounded f64 helpers (`Float64` capability) so drivers
 cannot substitute approximate division or inverse square root; drivers that flush subnormal
 inputs to zero (e.g. lavapipe without denormal preservation) still differ on subnormal inputs.
-Requires LLVM 22 `llc`, `llvm-link`, and `opt` with the SPIR-V backend on `PATH`.
+Requires LLVM 22 `llc`, `llvm-link`, and `opt` with the SPIR-V backend, plus `spirv-val` (validated with `--target-env vulkan1.3`), on `PATH`.
 
 On SPIR-V targets, `simd<T, N>` vectors lower to one element per GPU lane (group width `N`, a
 power of two `<= 32`): element-wise ops become scalar ops on the thread's own lane,
