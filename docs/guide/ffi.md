@@ -69,8 +69,9 @@ register pressure. Kernel packages must declare `ffi: Ffi {}` in `package.blood`
 `ld_u32`/`ld_u32_at`/`ld_u32x4_at`/`ld_u32x4_at2`/`ld_u32x8_at`/`st_u32`/`st_u64`/`st_f32x4`/`ld_byte`/`ld_i32`/`st_i32`/`ld_f32`/`st_f32`/`ld_half_f32`/`st_half_f32`/`sdot4`, shared-memory
 `smem_ld_*`/`smem_st_*` (1024 u32 words per workgroup), `smem16_ld_*`/`smem16_st_*` (4096 u32 words), and `smem32_ld_*`/`smem32_st_*` (8192 u32 words), including `u64`, `half`, `u32x4`, and `f32x4`/`f32x8` access, `fdiv_f32`/`sqrt_f32`/`rsqrt_f32`/`exp2_f32`,
 `wave_sum_u32`/`wave_readlane_u32`/`wave_ballot_u32`/`wave_any`/`wave_all`/`wave_perm_u32`/`wave_permlanex16_u32`, `wmma_f16_f32`/`wmma_bf16_f32`/`wmma_i8_i32`, and `set_trap_flag(base, idx)`. A failed bounds or
-integer-overflow check writes `1u32` to element `idx` of binding `base` and returns from the
-work-item; without `set_trap_flag` the trap returns without writing. A kernel body calls `std.gpu.*` with no `needs` or `extern`
+integer-overflow check writes `1u32` to element `idx` of binding `base`; SPIR-V then returns
+from the work-item, while AMDGCN executes a hardware trap after recording. Without
+`set_trap_flag` the check traps without writing. A kernel body calls `std.gpu.*` with no `needs` or `extern`
 declaration; `blood build app.main --target amdgcn-amd-amdhsa --cpu gfx1151 -o k.hsaco` links the
 `amdgpu_kernel` entries into an HSA code object.
 

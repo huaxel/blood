@@ -2203,9 +2203,9 @@ pub fn sqrt_f32(a: f32) -> f32 { provide { GpuDev } { GpuDev.sqrt_f32(a) } }
 pub fn exp2_f32(a: f32) -> f32 { provide { GpuDev } { GpuDev.exp2_f32(a) } }
 
 /// Choose where a failed device bounds or integer-overflow check records failure: store 1u32
-/// at element index `idx` of buffer binding `base` (the same `u64` binding as `ld_*`), then
-/// return from the work-item. Call once at kernel entry; without it the trap returns without
-/// writing. Trap state is per work-item.
+/// at element index `idx` of buffer binding `base` (the same `u64` binding as `ld_*`). SPIR-V
+/// then returns from the work-item; AMDGCN executes a hardware trap after recording. Call once
+/// at kernel entry; without it the check traps without writing. Trap state is per work-item.
 pub fn set_trap_flag(base: u64, idx: u64) { provide { GpuDev } { GpuDev.set_trap_flag(base, idx) } }
 
 /// Sum `v` over every lane of this wave/subgroup.

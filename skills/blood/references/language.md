@@ -513,7 +513,8 @@ arithmetic in helpers bloats GPU code. `std.gpu` exposes the
 portable device surface: `tid`, `ntid`, `bid_x`/`bid_y`/`bid_z`, `sync`, `launch_bounds`,
 global `ld_*`/`st_*` (including byte-addressed `ld_u32_at`, vector `ld_u32x4_at`/`ld_u32x4_at2`/`ld_u32x8_at`, `st_u64`/`st_f32x4`, `st_half_f32`, and `sdot4`), shared-memory `smem_ld_*`/`smem_st_*` (4 KiB), `smem16_ld_*`/`smem16_st_*` (16 KiB), and `smem32_ld_*`/`smem32_st_*` (32 KiB, with `u64`/`half`/`u32x4`/`f32x4`/`f32x8` access), `fdiv_f32`/`sqrt_f32`/`rsqrt_f32`/`exp2_f32`,
 `wave_sum_u32`/`wave_readlane_u32`/`wave_ballot_u32`/`wave_any`/`wave_all`/`wave_perm_u32`/`wave_permlanex16_u32`, `wmma_f16_f32`/`wmma_bf16_f32`/`wmma_i8_i32`, and `set_trap_flag(base, idx)` to record a failed
-bounds/overflow check as `1u32` at element `idx` of binding `base` before returning. Build with
+bounds/overflow check as `1u32` at element `idx` of binding `base` (SPIR-V then returns from the
+work-item; AMDGCN executes a hardware trap). Build with
 `blood build app.main --target amdgcn-amd-amdhsa --cpu gfx1151 -o kernels.hsaco`;
 `--target spirv-unknown-vulkan` emits a Vulkan compute module (`.spv`) with descriptor set 0
 buffer bindings and a parameter buffer at binding `nb`; float ops are marked `NoContraction`
