@@ -54,8 +54,8 @@ pub struct Quad {
 
 ## GPU kernels
 
-`@gpu_kernel("k_saxpy") pub fn saxpy(x: u64, y: u64, a: f32, n: i32) { ... }` marks a top-level
-device kernel for `--target amdgcn-amd-amdhsa --cpu gfx1151` (`@gpu_kernel` without an argument
+`@kernel("k_saxpy") pub fn saxpy(x: u64, y: u64, a: f32, n: i32) { ... }` marks a top-level
+device kernel for `--target amdgcn-amd-amdhsa --cpu gfx1151` (`@kernel` without an argument
 uses the function name). Leading `u64` parameters are buffer bindings, passed as global
 (`addrspace(1)`) pointer kernel arguments and reconstructed as the base addresses the body sees;
 remaining parameters are scalar kernel arguments. The kernel returns `()`, takes no `fails` and

@@ -823,7 +823,9 @@ priv fn gs_rewrite_fn(body: Vec<str>, width: u64, target: LlvmTarget) -> Result<
             if src_vec is Option.Some((_, sty, send)) && dst_vec is Option.Some((_, dty, dend)) {
                 let src = gs_strip_type(src_part[send..src_part.len()].clone())
                 if sty == "i1" && dty == "i8" {
-                    out.push("  ${lhs} = call i8 @__blood_gpu_group_mask(i1 ${src}, i32 %__blood_base)")
+                    let gm = "%__blood_gm_${out.len()}"
+                    out.push("  ${gm} = call i32 @__blood_gpu_group_mask(i1 ${src}, i32 %__blood_base)")
+                    out.push("  ${lhs} = trunc i32 ${gm} to i8")
                     continue
                 }
                 if !gs_supported_elem(sty) || !gs_supported_elem(dty) { return Result.Err(GpuSimdError { reason: "gpu simd: unsupported bitcast ${sty} to ${dty}" }) }
@@ -839,7 +841,9 @@ priv fn gs_rewrite_fn(body: Vec<str>, width: u64, target: LlvmTarget) -> Result<
             if src_vec is Option.Some((_, sty, send)) && dst_vec is Option.None {
                 let src = gs_strip_type(src_part[send..src_part.len()].clone())
                 if sty == "i1" && dst_part == "i8" {
-                    out.push("  ${lhs} = call i8 @__blood_gpu_group_mask(i1 ${src}, i32 %__blood_base)")
+                    let gm = "%__blood_gm_${out.len()}"
+                    out.push("  ${gm} = call i32 @__blood_gpu_group_mask(i1 ${src}, i32 %__blood_base)")
+                    out.push("  ${lhs} = trunc i32 ${gm} to i8")
                     continue
                 }
                 return Result.Err(GpuSimdError { reason: "gpu simd: unsupported vector-to-scalar bitcast ${sty} to ${dst_part}" })
@@ -1119,19 +1123,44 @@ priv fn gs_rewrite_call(line: str, lhs: str, rhs: str, width: u64, mut out: Vec<
     let args_text = if lp + 1u64 <= rp { sym_rest[lp + 1u64..rp].clone() } else { "" }
     let has_vec = gs_find_vec(ret_ty) is Option.Some((_, _, _, _)) || gs_find_vec(args_text) is Option.Some((_, _, _, _))
     if !has_vec { return Result.Ok(false) }
-    // vector.reduce.or/and on a mask -> group ballot
-    if callee == "@llvm.vector.reduce.or.v8i1" || callee == "@llvm.vector.reduce.and.v8i1" {
+    // vector.reduce.or/and/xor -> mask ballot for i1, lane reads for integers
+    if callee.starts_with("@llvm.vector.reduce.or.v") || callee.starts_with("@llvm.vector.reduce.and.v") || callee.starts_with("@llvm.vector.reduce.xor.v") {
         let args = gs_split_top(args_text, ", ")
         if args.len() != 1u64 { return Result.Err(GpuSimdError { reason: "gpu simd: malformed ${callee}" }) }
-        let m = gs_strip_type(args[0].clone())
-        let gm = "%__blood_gm_${out.len()}"
-        out.push("  ${gm} = call i8 @__blood_gpu_group_mask(i1 ${m}, i32 %__blood_base)")
-        if callee == "@llvm.vector.reduce.or.v8i1" {
-            out.push("  ${lhs} = icmp ne i8 ${gm}, 0")
-        } else {
+        let Option.Some((_, ty, vend)) = gs_vec_at(args[0].clone(), 0u64) else { return Result.Err(GpuSimdError { reason: "gpu simd: malformed ${callee} argument" }) }
+        if !gs_supported_elem(ty) { return Result.Err(GpuSimdError { reason: "gpu simd: unsupported vector element type ${ty}" }) }
+        let v = gs_strip_type(args[0].clone()[vend..args[0].len()].clone())
+        let is_or = callee.starts_with("@llvm.vector.reduce.or.v")
+        let is_and = callee.starts_with("@llvm.vector.reduce.and.v")
+        let is_xor = callee.starts_with("@llvm.vector.reduce.xor.v")
+        if ty == "i1" && !is_xor {
+            let gm = "%__blood_gm_${out.len()}"
+            out.push("  ${gm} = call i32 @__blood_gpu_group_mask(i1 ${v}, i32 %__blood_base)")
             let full = (1u64 << width) - 1u64
-            out.push("  ${lhs} = icmp eq i8 ${gm}, ${full}")
+            let masked = "%__blood_gm_${out.len()}_m"
+            out.push("  ${masked} = and i32 ${gm}, ${full}")
+            if is_or {
+                out.push("  ${lhs} = icmp ne i32 ${masked}, 0")
+            } else {
+                out.push("  ${lhs} = icmp eq i32 ${masked}, ${full}")
+            }
+            return Result.Ok(true)
         }
+        let op = if is_or { "or" } else if is_and { "and" } else { "xor" }
+        let acc = "%__blood_r_${out.len()}_0"
+        out.push(gs_lane_read(LaneRead { dst: acc.clone(), ty: ty.clone(), val: v.clone(), idx: "%__blood_base" }))
+        let mut_acc = acc
+        for i in 1u64..width {
+            let idx = "%__blood_ri_${out.len()}_${i}"
+            out.push("  ${idx} = add i32 %__blood_base, ${i}")
+            let r = "%__blood_r_${out.len()}_${i}"
+            out.push(gs_lane_read(LaneRead { dst: r.clone(), ty: ty.clone(), val: v.clone(), idx: idx }))
+            let nxt = "%__blood_s_${out.len()}_${i}"
+            out.push("  ${nxt} = ${op} ${ty} ${mut_acc}, ${r}")
+            mut_acc = nxt
+        }
+        let zero = if ty == "i1" { "false" } else { "0" }
+        out.push("  ${lhs} = ${op} ${ty} ${mut_acc}, ${zero}")
         return Result.Ok(true)
     }
     // vector.reduce.add on integers -> N lane reads + adds
@@ -1208,9 +1237,9 @@ priv fn gs_vec_suffix(callee: str) -> Option<(str, str)> {
 /// Append the lane-read and group-mask helpers for `target`.
 priv fn gs_helpers(target: LlvmTarget) -> str {
     if target_is_spirv(target) {
-        return "declare i32 @llvm.spv.subgroup.local.invocation.id()\ndeclare float @llvm.spv.wave.readlane.f32(float, i32)\ndeclare double @llvm.spv.wave.readlane.f64(double, i32)\ndeclare i32 @llvm.spv.wave.readlane.i32(i32, i32)\ndeclare i64 @llvm.spv.wave.readlane.i64(i64, i32)\ndeclare <4 x i32> @llvm.spv.wave.ballot(i1)\ndefine internal float @__blood_gpu_lane_read_f32(float %v, i32 %i) nounwind {\nentry:\n  %r = call float @llvm.spv.wave.readlane.f32(float %v, i32 %i)\n  ret float %r\n}\ndefine internal double @__blood_gpu_lane_read_f64(double %v, i32 %i) nounwind {\nentry:\n  %r = call double @llvm.spv.wave.readlane.f64(double %v, i32 %i)\n  ret double %r\n}\ndefine internal i32 @__blood_gpu_lane_read_i32(i32 %v, i32 %i) nounwind {\nentry:\n  %r = call i32 @llvm.spv.wave.readlane.i32(i32 %v, i32 %i)\n  ret i32 %r\n}\ndefine internal i64 @__blood_gpu_lane_read_i64(i64 %v, i32 %i) nounwind {\nentry:\n  %r = call i64 @llvm.spv.wave.readlane.i64(i64 %v, i32 %i)\n  ret i64 %r\n}\ndefine internal i1 @__blood_gpu_lane_read_i1(i1 %v, i32 %i) nounwind {\nentry:\n  %z = zext i1 %v to i32\n  %r = call i32 @llvm.spv.wave.readlane.i32(i32 %z, i32 %i)\n  %t = trunc i32 %r to i1\n  ret i1 %t\n}\ndefine internal i8 @__blood_gpu_lane_read_i8(i8 %v, i32 %i) nounwind {\nentry:\n  %z = zext i8 %v to i32\n  %r = call i32 @llvm.spv.wave.readlane.i32(i32 %z, i32 %i)\n  %t = trunc i32 %r to i8\n  ret i8 %t\n}\ndefine internal i16 @__blood_gpu_lane_read_i16(i16 %v, i32 %i) nounwind {\nentry:\n  %z = zext i16 %v to i32\n  %r = call i32 @llvm.spv.wave.readlane.i32(i32 %z, i32 %i)\n  %t = trunc i32 %r to i16\n  ret i16 %t\n}\ndefine internal i8 @__blood_gpu_group_mask(i1 %p, i32 %base) nounwind {\nentry:\n  %b = call <4 x i32> @llvm.spv.wave.ballot(i1 %p)\n  %w = lshr i32 %base, 5\n  %word = extractelement <4 x i32> %b, i32 %w\n  %sh = and i32 %base, 31\n  %v = lshr i32 %word, %sh\n  %m = trunc i32 %v to i8\n  ret i8 %m\n}\n"
+        return "declare i32 @llvm.spv.subgroup.local.invocation.id()\ndeclare float @llvm.spv.wave.readlane.f32(float, i32)\ndeclare double @llvm.spv.wave.readlane.f64(double, i32)\ndeclare i32 @llvm.spv.wave.readlane.i32(i32, i32)\ndeclare i64 @llvm.spv.wave.readlane.i64(i64, i32)\ndeclare <4 x i32> @llvm.spv.wave.ballot(i1)\ndefine internal float @__blood_gpu_lane_read_f32(float %v, i32 %i) nounwind {\nentry:\n  %r = call float @llvm.spv.wave.readlane.f32(float %v, i32 %i)\n  ret float %r\n}\ndefine internal double @__blood_gpu_lane_read_f64(double %v, i32 %i) nounwind {\nentry:\n  %r = call double @llvm.spv.wave.readlane.f64(double %v, i32 %i)\n  ret double %r\n}\ndefine internal i32 @__blood_gpu_lane_read_i32(i32 %v, i32 %i) nounwind {\nentry:\n  %r = call i32 @llvm.spv.wave.readlane.i32(i32 %v, i32 %i)\n  ret i32 %r\n}\ndefine internal i64 @__blood_gpu_lane_read_i64(i64 %v, i32 %i) nounwind {\nentry:\n  %r = call i64 @llvm.spv.wave.readlane.i64(i64 %v, i32 %i)\n  ret i64 %r\n}\ndefine internal i1 @__blood_gpu_lane_read_i1(i1 %v, i32 %i) nounwind {\nentry:\n  %z = zext i1 %v to i32\n  %r = call i32 @llvm.spv.wave.readlane.i32(i32 %z, i32 %i)\n  %t = trunc i32 %r to i1\n  ret i1 %t\n}\ndefine internal i8 @__blood_gpu_lane_read_i8(i8 %v, i32 %i) nounwind {\nentry:\n  %z = zext i8 %v to i32\n  %r = call i32 @llvm.spv.wave.readlane.i32(i32 %z, i32 %i)\n  %t = trunc i32 %r to i8\n  ret i8 %t\n}\ndefine internal i16 @__blood_gpu_lane_read_i16(i16 %v, i32 %i) nounwind {\nentry:\n  %z = zext i16 %v to i32\n  %r = call i32 @llvm.spv.wave.readlane.i32(i32 %z, i32 %i)\n  %t = trunc i32 %r to i16\n  ret i16 %t\n}\ndefine internal i32 @__blood_gpu_group_mask(i1 %p, i32 %base) nounwind {\nentry:\n  %b = call <4 x i32> @llvm.spv.wave.ballot(i1 %p)\n  %w = lshr i32 %base, 5\n  %word = extractelement <4 x i32> %b, i32 %w\n  %sh = and i32 %base, 31\n  %v = lshr i32 %word, %sh\n  ret i32 %v\n}\n"
     }
-    "declare i32 @llvm.amdgcn.mbcnt.lo(i32, i32)\ndeclare i32 @llvm.amdgcn.ds.bpermute(i32, i32)\ndeclare i64 @llvm.amdgcn.ballot.i64(i1)\ndefine internal float @__blood_gpu_lane_read_f32(float %v, i32 %i) nounwind {\nentry:\n  %a = shl i32 %i, 2\n  %b = bitcast float %v to i32\n  %r = call i32 @llvm.amdgcn.ds.bpermute(i32 %a, i32 %b)\n  %f = bitcast i32 %r to float\n  ret float %f\n}\ndefine internal double @__blood_gpu_lane_read_f64(double %v, i32 %i) nounwind {\nentry:\n  %bits = bitcast double %v to i64\n  %lo = trunc i64 %bits to i32\n  %hi64 = lshr i64 %bits, 32\n  %hi = trunc i64 %hi64 to i32\n  %a0 = shl i32 %i, 2\n  %a1 = add i32 %a0, 4\n  %r0 = call i32 @llvm.amdgcn.ds.bpermute(i32 %a0, i32 %lo)\n  %r1 = call i32 @llvm.amdgcn.ds.bpermute(i32 %a1, i32 %hi)\n  %r0z = zext i32 %r0 to i64\n  %r1z = zext i32 %r1 to i64\n  %r1s = shl i64 %r1z, 32\n  %r = or i64 %r0z, %r1s\n  %f = bitcast i64 %r to double\n  ret double %f\n}\ndefine internal i32 @__blood_gpu_lane_read_i32(i32 %v, i32 %i) nounwind {\nentry:\n  %a = shl i32 %i, 2\n  %r = call i32 @llvm.amdgcn.ds.bpermute(i32 %a, i32 %v)\n  ret i32 %r\n}\ndefine internal i64 @__blood_gpu_lane_read_i64(i64 %v, i32 %i) nounwind {\nentry:\n  %lo = trunc i64 %v to i32\n  %hi64 = lshr i64 %v, 32\n  %hi = trunc i64 %hi64 to i32\n  %a0 = shl i32 %i, 2\n  %a1 = add i32 %a0, 4\n  %r0 = call i32 @llvm.amdgcn.ds.bpermute(i32 %a0, i32 %lo)\n  %r1 = call i32 @llvm.amdgcn.ds.bpermute(i32 %a1, i32 %hi)\n  %r0z = zext i32 %r0 to i64\n  %r1z = zext i32 %r1 to i64\n  %r1s = shl i64 %r1z, 32\n  %r = or i64 %r0z, %r1s\n  ret i64 %r\n}\ndefine internal i1 @__blood_gpu_lane_read_i1(i1 %v, i32 %i) nounwind {\nentry:\n  %z = zext i1 %v to i32\n  %a = shl i32 %i, 2\n  %r = call i32 @llvm.amdgcn.ds.bpermute(i32 %a, i32 %z)\n  %t = trunc i32 %r to i1\n  ret i1 %t\n}\ndefine internal i8 @__blood_gpu_lane_read_i8(i8 %v, i32 %i) nounwind {\nentry:\n  %z = zext i8 %v to i32\n  %a = shl i32 %i, 2\n  %r = call i32 @llvm.amdgcn.ds.bpermute(i32 %a, i32 %z)\n  %t = trunc i32 %r to i8\n  ret i8 %t\n}\ndefine internal i16 @__blood_gpu_lane_read_i16(i16 %v, i32 %i) nounwind {\nentry:\n  %z = zext i16 %v to i32\n  %a = shl i32 %i, 2\n  %r = call i32 @llvm.amdgcn.ds.bpermute(i32 %a, i32 %z)\n  %t = trunc i32 %r to i16\n  ret i16 %t\n}\ndefine internal i8 @__blood_gpu_group_mask(i1 %p, i32 %base) nounwind {\nentry:\n  %b = call i64 @llvm.amdgcn.ballot.i64(i1 %p)\n  %s64 = zext i32 %base to i64\n  %v = lshr i64 %b, %s64\n  %m = trunc i64 %v to i8\n  ret i8 %m\n}\n"
+    "declare i32 @llvm.amdgcn.mbcnt.lo(i32, i32)\ndeclare i32 @llvm.amdgcn.ds.bpermute(i32, i32)\ndeclare i64 @llvm.amdgcn.ballot.i64(i1)\ndefine internal float @__blood_gpu_lane_read_f32(float %v, i32 %i) nounwind {\nentry:\n  %a = shl i32 %i, 2\n  %b = bitcast float %v to i32\n  %r = call i32 @llvm.amdgcn.ds.bpermute(i32 %a, i32 %b)\n  %f = bitcast i32 %r to float\n  ret float %f\n}\ndefine internal double @__blood_gpu_lane_read_f64(double %v, i32 %i) nounwind {\nentry:\n  %bits = bitcast double %v to i64\n  %lo = trunc i64 %bits to i32\n  %hi64 = lshr i64 %bits, 32\n  %hi = trunc i64 %hi64 to i32\n  %a0 = shl i32 %i, 2\n  %a1 = add i32 %a0, 4\n  %r0 = call i32 @llvm.amdgcn.ds.bpermute(i32 %a0, i32 %lo)\n  %r1 = call i32 @llvm.amdgcn.ds.bpermute(i32 %a1, i32 %hi)\n  %r0z = zext i32 %r0 to i64\n  %r1z = zext i32 %r1 to i64\n  %r1s = shl i64 %r1z, 32\n  %r = or i64 %r0z, %r1s\n  %f = bitcast i64 %r to double\n  ret double %f\n}\ndefine internal i32 @__blood_gpu_lane_read_i32(i32 %v, i32 %i) nounwind {\nentry:\n  %a = shl i32 %i, 2\n  %r = call i32 @llvm.amdgcn.ds.bpermute(i32 %a, i32 %v)\n  ret i32 %r\n}\ndefine internal i64 @__blood_gpu_lane_read_i64(i64 %v, i32 %i) nounwind {\nentry:\n  %lo = trunc i64 %v to i32\n  %hi64 = lshr i64 %v, 32\n  %hi = trunc i64 %hi64 to i32\n  %a0 = shl i32 %i, 2\n  %a1 = add i32 %a0, 4\n  %r0 = call i32 @llvm.amdgcn.ds.bpermute(i32 %a0, i32 %lo)\n  %r1 = call i32 @llvm.amdgcn.ds.bpermute(i32 %a1, i32 %hi)\n  %r0z = zext i32 %r0 to i64\n  %r1z = zext i32 %r1 to i64\n  %r1s = shl i64 %r1z, 32\n  %r = or i64 %r0z, %r1s\n  ret i64 %r\n}\ndefine internal i1 @__blood_gpu_lane_read_i1(i1 %v, i32 %i) nounwind {\nentry:\n  %z = zext i1 %v to i32\n  %a = shl i32 %i, 2\n  %r = call i32 @llvm.amdgcn.ds.bpermute(i32 %a, i32 %z)\n  %t = trunc i32 %r to i1\n  ret i1 %t\n}\ndefine internal i8 @__blood_gpu_lane_read_i8(i8 %v, i32 %i) nounwind {\nentry:\n  %z = zext i8 %v to i32\n  %a = shl i32 %i, 2\n  %r = call i32 @llvm.amdgcn.ds.bpermute(i32 %a, i32 %z)\n  %t = trunc i32 %r to i8\n  ret i8 %t\n}\ndefine internal i16 @__blood_gpu_lane_read_i16(i16 %v, i32 %i) nounwind {\nentry:\n  %z = zext i16 %v to i32\n  %a = shl i32 %i, 2\n  %r = call i32 @llvm.amdgcn.ds.bpermute(i32 %a, i32 %z)\n  %t = trunc i32 %r to i16\n  ret i16 %t\n}\ndefine internal i32 @__blood_gpu_group_mask(i1 %p, i32 %base) nounwind {\nentry:\n  %b = call i64 @llvm.amdgcn.ballot.i64(i1 %p)\n  %s64 = zext i32 %base to i64\n  %v = lshr i64 %b, %s64\n  %m = trunc i64 %v to i32\n  ret i32 %m\n}\n"
 }
 
 /// Lower `simd<T, N>` vectors in `ir` to one element per GPU lane for `target`.

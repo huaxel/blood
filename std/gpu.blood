@@ -2009,11 +2009,23 @@ pub fn st_u64(base: u64, idx: u64, val: u64) { provide { GpuDev } { GpuDev.st_u6
 
 /// Store four consecutive f32 values at element index `idx` in global buffer binding `base`.
 @inline(always) @overflow(wrap) pub fn std.gpu.st_f32x4(base: u64, idx: u64, val: simd<f32, 4>) {
-    let q = idx / 2u64
-    let lo = val.lane(0u64).to_bits().to_u64() | (val.lane(1u64).to_bits().to_u64() << 32u64)
-    let hi = val.lane(2u64).to_bits().to_u64() | (val.lane(3u64).to_bits().to_u64() << 32u64)
-    provide { GpuDev } { GpuDev.st_u64(base, q, lo) }
-    provide { GpuDev } { GpuDev.st_u64(base, q + 1u64, hi) }
+    let b0 = val.lane(0u64).to_bits()
+    let b1 = val.lane(1u64).to_bits()
+    let b2 = val.lane(2u64).to_bits()
+    let b3 = val.lane(3u64).to_bits()
+    if (idx & 1u64) == 0u64 {
+        let q = idx / 2u64
+        let lo = b0.to_u64() | (b1.to_u64() << 32u64)
+        let hi = b2.to_u64() | (b3.to_u64() << 32u64)
+        provide { GpuDev } { GpuDev.st_u64(base, q, lo) }
+        provide { GpuDev } { GpuDev.st_u64(base, q + 1u64, hi) }
+    } else {
+        provide { GpuDev } { GpuDev.st_f32(base, idx, val.lane(0u64)) }
+        let q = (idx + 1u64) / 2u64
+        let mid = b1.to_u64() | (b2.to_u64() << 32u64)
+        provide { GpuDev } { GpuDev.st_u64(base, q, mid) }
+        provide { GpuDev } { GpuDev.st_f32(base, idx + 3u64, val.lane(3u64)) }
+    }
 }
 
 /// Load the half-precision f16 at element index `idx` from global buffer binding `base`, widened to f32.

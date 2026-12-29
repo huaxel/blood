@@ -1838,7 +1838,7 @@ fn qv2_artifacts(
     fail HostRefusal { text: "expected exactly one build entry" }
 }
 
-/// Link the emitted SPIR-V shards into one module and internalize/prune it to the `@gpu_kernel`
+/// Link the emitted SPIR-V shards into one module and internalize/prune it to the `@kernel`
 /// entries plus what they reach, returning the linked IR path.
 priv fn spirv_opt_ir(ir_dir: str, triple: str) -> Result<str, str> needs { std.os.Libc, std.sys.Fs } {
     let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(ir_dir)? } catch {
@@ -1865,7 +1865,7 @@ priv fn spirv_opt_ir(ir_dir: str, triple: str) -> Result<str, str> needs { std.o
         }
     }
     if kernels.len() == 0u64 {
-        return Result.Err("SPIR-V build found no @gpu_kernel entry: mark a top-level function with @gpu_kernel")
+        return Result.Err("SPIR-V build found no @kernel entry: mark a top-level function with @kernel")
     }
     let names: Vec<str> = Vec.with_capacity(kernels.len())
     for name in kernels.items_view() { names.push(name.clone()) }

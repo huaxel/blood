@@ -491,7 +491,7 @@ the older field form `s.len` still parses on `str` and slices. `v[i]` borrows an
 ## GPU kernels
 
 ```blood
-@gpu_kernel("k_saxpy")
+@kernel("k_saxpy")
 pub fn saxpy(x: u64, y: u64, a: f32, n: i32) {
     std.gpu.launch_bounds(256, 1)
     let i = std.gpu.bid_x() * 256 + std.gpu.tid()
@@ -502,7 +502,7 @@ pub fn saxpy(x: u64, y: u64, a: f32, n: i32) {
 }
 ```
 
-`@gpu_kernel` (optionally with a string symbol name; it defaults to the function name) marks a
+`@kernel` (optionally with a string symbol name; it defaults to the function name) marks a
 top-level device kernel on `--target amdgcn-amd-amdhsa --cpu gfx1151`. Leading `u64` parameters
 are buffer bindings (global `addrspace(1)` pointers); trailing scalar parameters are kernel
 arguments. Kernels return `()`, cannot declare `fails`, and follow the bare-entry rules (no

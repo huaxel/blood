@@ -23,10 +23,11 @@ test "gpu_simd_lower turns mask bitcast and reduce.or into a group ballot" {
     let ir = "define void @k() {\nentry:\n  %c = fcmp ole <8 x float> %a, splat (float 4.000000e+00)\n  %m = bitcast <8 x i1> %c to i8\n  %z = icmp eq i8 %m, 0\n  %o = call i1 @llvm.vector.reduce.or.v8i1(<8 x i1> %c)\n  ret void\n}\n"
     let out = gpu_simd_lower(ir, LlvmTarget.Spirv64Vulkan)?
     assert out.contains("%c = fcmp ole float %a, 4.000000e+00")
-    assert out.contains("call i8 @__blood_gpu_group_mask(i1 %c, i32 %__blood_base)")
+    assert out.contains("call i32 @__blood_gpu_group_mask(i1 %c, i32 %__blood_base)")
+    assert out.contains("trunc i32 %__blood_gm_")
     assert !out.contains("vector.reduce.or")
-    assert out.contains("icmp ne i8 %__blood_gm_")
-    assert out.contains("define internal i8 @__blood_gpu_group_mask")
+    assert out.contains("icmp ne i32 %__blood_gm_")
+    assert out.contains("define internal i32 @__blood_gpu_group_mask")
     assert out.contains("llvm.spv.wave.ballot")
 }
 
@@ -108,6 +109,24 @@ test "gpu_simd_lower lowers integer vector.reduce.add to lane reads and adds" {
     assert !out.contains("vector.reduce.add")
 }
 
+test "gpu_simd_lower lowers mask reductions for widths other than eight" {
+    let ir = "define i1 @a(ptr %p) {\nentry:\n  %v = load <4 x float>, ptr %p, align 16\n  %c = fcmp ogt <4 x float> %v, splat (float 0.000000e+00)\n  %r = call i1 @llvm.vector.reduce.and.v4i1(<4 x i1> %c)\n  ret i1 %r\n}\ndefine i1 @b(ptr %q) {\nentry:\n  %w = load <16 x float>, ptr %q, align 64\n  %d = fcmp ogt <16 x float> %w, splat (float 0.000000e+00)\n  %s = call i1 @llvm.vector.reduce.or.v16i1(<16 x i1> %d)\n  ret i1 %s\n}\n"
+    let out = gpu_simd_lower(ir, LlvmTarget.Spirv64Vulkan)?
+    assert out.contains("and i32 %__blood_gm_")
+    assert out.contains(", 15")
+    assert out.contains(", 65535")
+    assert !out.contains("vector.reduce.and.v4i1")
+    assert !out.contains("vector.reduce.or.v16i1")
+}
+
+test "gpu_simd_lower lowers integer vector.reduce.or to lane reads" {
+    let ir = "define i8 @k(ptr %p) {\nentry:\n  %v = load <4 x i8>, ptr %p, align 4\n  %r = call i8 @llvm.vector.reduce.or.v4i8(<4 x i8> %v)\n  ret i8 %r\n}\n"
+    let out = gpu_simd_lower(ir, LlvmTarget.Spirv64Vulkan)?
+    assert out.contains("call i8 @__blood_gpu_lane_read_i8(i8 %v, i32 %__blood_base)")
+    assert out.contains("%r = or i8")
+    assert !out.contains("vector.reduce.or")
+}
+
 test "gpu_simd_lower strips ABI roundtrip bitcasts before width scan" {
     let ir = "define void @k(ptr %p, ptr %q) {\nentry:\n  %v = load <4 x i32>, ptr %p, align 16\n  %0 = bitcast <4 x i32> %v to <2 x i64>\n  %1 = bitcast <2 x i64> %0 to <4 x i32>\n  %e = extractelement <4 x i32> %1, i64 0\n  store i32 %e, ptr %q, align 4\n  ret void\n}\n"
     let out = gpu_simd_lower(ir, LlvmTarget.Spirv64Vulkan)?
@@ -121,7 +140,7 @@ test "gpu_simd_lower emits AMDGCN lane reads and ballot" {
     let out = gpu_simd_lower(ir, LlvmTarget.AmdgcnAmdhsa)?
     assert out.contains("call i32 @llvm.amdgcn.mbcnt.lo(i32 -1, i32 0)")
     assert out.contains("call float @__blood_gpu_lane_read_f32(float %v, i32")
-    assert out.contains("define internal i8 @__blood_gpu_group_mask")
+    assert out.contains("define internal i32 @__blood_gpu_group_mask")
     assert out.contains("llvm.amdgcn.ballot.i64")
     assert out.contains("llvm.amdgcn.ds.bpermute")
 }
