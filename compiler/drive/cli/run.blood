@@ -2085,7 +2085,7 @@ priv fn run_script_with(
     let gpu_key: Option<RunScriptGpuKey> = .None
     if gpu_sensitive {
         let is_cross = effective_target != blood.drive_core.host_target_triple()
-        match blood.emit.nvptx_resolve_gpu_arches(gpu_arch, is_cross, false) {
+        match blood.emit.nvptx_resolve_gpu_arches(gpu_arch, blood.emit.NvptxArchOptions { is_cross }) {
             .Ok(arches) => {
                 gpu_key = .Some(RunScriptGpuKey {
                     cli_arch: gpu_arch.clone(),
@@ -2193,7 +2193,7 @@ priv fn run_script_with(
             gpu_env_held = blood.emit.nvptx_tool_stamp() == gpu.tool_stamp
             if gpu_env_held {
                 let is_cross = effective_target != blood.drive_core.host_target_triple()
-                match blood.emit.nvptx_resolve_gpu_arches(gpu_arch, is_cross, false) {
+                match blood.emit.nvptx_resolve_gpu_arches(gpu_arch, blood.emit.NvptxArchOptions { is_cross }) {
                     .Ok(arches) => {
                         gpu_env_held = arches == gpu.arches
                             && blood.drive_core.env_text("BLOOD_GPU_ARCH") == gpu.env_arch

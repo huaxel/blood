@@ -482,7 +482,7 @@ priv fn gpu_us3(ns: u64) -> str {
 
 priv fn gpu_perfetto_meta(name: str, pid: u64, tid: u64, process: bool) -> str {
     let key = if process { "process_name" } else { "thread_name" }
-    "{\"name\":\"$key\",\"ph\":\"M\",\"pid\":$pid,\"tid\":$tid,\"args\":{\"name\":${blood.drive_core.json_str(name)}}}"
+    "{\"name\":\"$key\",\"ph\":\"M\",\"pid\":$pid,\"tid\":$tid,\"args\":{\"name\":${std.json.encode<str>(name)}}}"
 }
 
 pub fn gpu_trace_to_perfetto_json(meta: GpuTraceMeta, events: [GpuTraceEvent]) -> str {
@@ -498,37 +498,36 @@ pub fn gpu_trace_to_perfetto_json(meta: GpuTraceMeta, events: [GpuTraceEvent]) -
         let cta: bool = e.kind is .Cta
         let pid = if cta { 1000u64 + e.device.to_u64() } else { e.device.to_u64() }
         let tid = if cta { e.sm.to_u64() } else { e.stream }
-        let seen = false
-        for j in 0..i {
+        let seen = for j in 0..i {
             let prior = events[j]
             let prior_cta: bool = prior.kind is .Cta
             let prior_pid = if prior_cta { 1000u64 + prior.device.to_u64() } else { prior.device.to_u64() }
             let prior_tid = if prior_cta { prior.sm.to_u64() } else { prior.stream }
-            if prior_pid == pid && prior_tid == tid { seen = true; break }
-        }
+            if prior_pid == pid && prior_tid == tid { break true }
+        } else { false }
         if !seen {
-            let process_name = if cta { "GPU ${e.device} CTA" } else if meta.device != "" { meta.device.clone() } else { "GPU ${e.device}" }
+            let process_name = if cta { "GPU ${e.device} CTA" } else if meta.device != "" { meta.device } else { "GPU ${e.device}" }
             let thread_name = if cta { "sm ${e.sm}" } else { "stream ${e.stream}" }
             chunks.push(gpu_perfetto_meta(process_name, pid, tid, true))
             chunks.push(gpu_perfetto_meta(thread_name, pid, tid, false))
         }
         let args: Vec<str> = [
-            "\"kind\":${blood.drive_core.json_str(gpu_trace_kind_name(e.kind))}",
-            "\"backend\":${blood.drive_core.json_str(meta.backend)}",
-            "\"device\":${blood.drive_core.json_str(meta.device)}",
-            "\"arch\":${blood.drive_core.json_str(meta.arch)}",
-            "\"uuid\":${blood.drive_core.json_str(meta.uuid)}",
+            "\"kind\":${std.json.encode<str>(gpu_trace_kind_name(e.kind))}",
+            "\"backend\":${std.json.encode<str>(meta.backend)}",
+            "\"device\":${std.json.encode<str>(meta.device)}",
+            "\"arch\":${std.json.encode<str>(meta.arch)}",
+            "\"uuid\":${std.json.encode<str>(meta.uuid)}",
             "\"device_ordinal\":${e.device}",
             "\"stream\":${e.stream}",
             "\"bytes\":${e.bytes}",
-            "\"grid\":${blood.drive_core.json_str(gpu_triple_text(e.grid))}",
-            "\"block\":${blood.drive_core.json_str(gpu_triple_text(e.block))}",
+            "\"grid\":${std.json.encode<str>(gpu_triple_text(e.grid))}",
+            "\"block\":${std.json.encode<str>(gpu_triple_text(e.block))}",
             "\"smem_bytes\":${e.smem_bytes}",
             "\"regs\":${e.regs}",
             "\"sm\":${e.sm}",
         ]
         let start = if e.start_ns >= origin { e.start_ns - origin } else { 0u64 }
-        chunks.push("{\"name\":${blood.drive_core.json_str(e.name)},\"cat\":\"gpu\",\"ph\":\"X\",\"ts\":${gpu_us3(start)},\"dur\":${gpu_us3(e.duration_ns)},\"pid\":$pid,\"tid\":$tid,\"args\":{${std.text.join(args, ",")}}}")
+        chunks.push("{\"name\":${std.json.encode<str>(e.name)},\"cat\":\"gpu\",\"ph\":\"X\",\"ts\":${gpu_us3(start)},\"dur\":${gpu_us3(e.duration_ns)},\"pid\":$pid,\"tid\":$tid,\"args\":{${std.text.join(args, ",")}}}")
     }
     "{\"traceEvents\":[${std.text.join(chunks, ",")}],\"displayTimeUnit\":\"ns\"}"
 }
@@ -731,32 +730,6 @@ pub fn parse_ncu_csv(csv: str) -> Vec<NcuKernelRow> {
         }
     }
     out
-}
-
-pub fn gpu_theoretical_occupancy_pct(arch: str, regs: u32, threads_per_cta: u32, smem_bytes: u64) -> u32 {
-    if threads_per_cta == 0u32 { return 0u32 }
-    let max_warps: u32 = match arch {
-        "sm_89" | "sm_120a" => 48u32
-        "sm_90a" | "sm_100a" | "sm_103a" => 64u32
-        _ => return 0u32
-    }
-    let max_ctas: u32 = match arch {
-        "sm_89" | "sm_120a" => 24u32
-        _ => 32u32
-    }
-    let max_smem: u64 = match arch {
-        "sm_89" | "sm_120a" => 100u64 * 1024u64
-        _ => 228u64 * 1024u64
-    }
-    let warps_per_cta = (threads_per_cta + 31u32) / 32u32
-    let regs_per_warp = ((regs.to_u64() * 32u64 + 255u64) / 256u64) * 256u64
-    let reg_warps = if regs_per_warp == 0u64 { max_warps } else { (65536u64 / regs_per_warp).to_u32() }
-    let warp_ctas = max_warps / warps_per_cta
-    let reg_ctas = reg_warps / warps_per_cta
-    let smem_ctas = if smem_bytes == 0u64 { max_ctas } else { (max_smem / smem_bytes).to_u32() }
-    let ctas = std.num.min(std.num.min(std.num.min(max_ctas, warp_ctas), reg_ctas), smem_ctas)
-    let active_warps = std.num.min(max_warps, ctas * warps_per_cta)
-    active_warps * 100u32 / max_warps
 }
 
 pub fn parse_cubin_text_sizes(data: [u8]) -> Map<str, u64> {
@@ -1019,9 +992,10 @@ priv fn gpu_sass_decl_name(line: str) -> str {
     t[10u64..].trim()
 }
 
-pub fn build_gpu_static_report(pkg: str, arch: str, cubin_bytes: [u8], ptx_text: str, ptxas_log: str, sass_text: str, filter: str) -> GpuStaticReport {
-    let sizes = parse_cubin_text_sizes(cubin_bytes)
-    let stats = blood.emit.parse_ptxas_stats(ptxas_log)
+priv fn build_gpu_static_report(entry: blood.emit.GpuImageEntry, report: blood.emit.NvptxReport, sass_text: str, filter: str) -> GpuStaticReport {
+    let sizes = parse_cubin_text_sizes(entry.data.view_of())
+    let stats = blood.emit.parse_ptxas_stats(report.ptxas_log)
+    let ptx_text = report.ptx_text
     let names: Vec<str> = []
     for s in stats { gpu_name_push(mut names, s.name) }
     for n in sizes.keys() { gpu_name_push(mut names, n) }
@@ -1051,67 +1025,9 @@ pub fn build_gpu_static_report(pkg: str, arch: str, cubin_bytes: [u8], ptx_text:
         rows.push(row)
     }
     GpuStaticReport {
-        pkg: pkg.clone(), arch: arch.clone(), kernels: rows,
+        pkg: entry.pkg.clone(), arch: entry.arch.clone(), kernels: rows,
         ptx: audit_ptx(ptx_text), sass: audit_sass(sass_text),
     }
-}
-
-priv fn gpu_json_ptx(a: GpuPtxAudit) -> str {
-    blood.drive_core.json_obj([
-        ("f64_ops", "${a.f64_ops}"), ("func_calls", "${a.func_calls}"), ("traps", "${a.traps}"),
-        ("mbar_init", "${a.mbar_init}"), ("mbar_inval", "${a.mbar_inval}"),
-        ("tmem_alloc", "${a.tmem_alloc}"), ("tmem_dealloc", "${a.tmem_dealloc}"),
-        ("mma_sync", "${a.mma_sync}"), ("tcgen05_mma", "${a.tcgen05_mma}"), ("cp_async", "${a.cp_async}"),
-        ("ld_global", "${a.ld_global}"), ("st_global", "${a.st_global}"),
-        ("ld_shared", "${a.ld_shared}"), ("st_shared", "${a.st_shared}"), ("barriers", "${a.barriers}"),
-    ])
-}
-
-priv fn gpu_json_sass(a: GpuSassAudit) -> str {
-    blood.drive_core.json_obj([
-        ("total_insns", "${a.total_insns}"), ("ldl", "${a.ldl}"), ("stl", "${a.stl}"),
-        ("ldg", "${a.ldg}"), ("stg", "${a.stg}"), ("lds", "${a.lds}"), ("sts", "${a.sts}"),
-        ("ldsm", "${a.ldsm}"), ("ffma", "${a.ffma}"), ("hmma", "${a.hmma}"),
-        ("utcomma", "${a.utcomma}"), ("bar", "${a.bar}"), ("shfl", "${a.shfl}"),
-        ("mufu", "${a.mufu}"), ("calls", "${a.calls}"), ("traps", "${a.traps}"),
-    ])
-}
-
-priv fn gpu_json_summary(s: GpuKernelSummary) -> str {
-    blood.drive_core.json_obj([
-        ("name", blood.drive_core.json_str(s.name)), ("kind", blood.drive_core.json_str(gpu_trace_kind_name(s.kind))),
-        ("count", "${s.count}"), ("total_ns", "${s.total_ns}"),
-        ("pct", std.text.fmt_f64_fixed(s.pct, 6u64)), ("min_ns", "${s.min_ns}"),
-        ("p50_ns", "${s.p50_ns}"), ("p95_ns", "${s.p95_ns}"), ("max_ns", "${s.max_ns}"),
-        ("total_bytes", "${s.total_bytes}"), ("bw_gbs", std.text.fmt_f64_fixed(s.bw_gbs, 6u64)),
-        ("grid", blood.drive_core.json_str(s.grid)), ("block", blood.drive_core.json_str(s.block)),
-        ("smem_bytes", "${s.smem_bytes}"), ("regs", "${s.regs}"),
-        ("device", "${s.device}"), ("stream", "${s.stream}"),
-    ])
-}
-
-priv fn gpu_json_ncu(r: NcuKernelRow) -> str {
-    blood.drive_core.json_obj([
-        ("id", "${r.id}"), ("name", blood.drive_core.json_str(r.name)),
-        ("device", blood.drive_core.json_str(r.device)), ("context", blood.drive_core.json_str(r.context)),
-        ("stream", blood.drive_core.json_str(r.stream)),
-        ("compute_throughput_pct", std.text.fmt_f64_fixed(r.compute_throughput_pct, 6u64)),
-        ("memory_throughput_pct", std.text.fmt_f64_fixed(r.memory_throughput_pct, 6u64)),
-        ("dram_throughput_pct", std.text.fmt_f64_fixed(r.dram_throughput_pct, 6u64)),
-        ("duration_ns", "${r.duration_ns}"),
-        ("achieved_occupancy_pct", std.text.fmt_f64_fixed(r.achieved_occupancy_pct, 6u64)),
-        ("theoretical_occupancy_pct", std.text.fmt_f64_fixed(r.theoretical_occupancy_pct, 6u64)),
-        ("regs", "${r.regs}"), ("grid", blood.drive_core.json_str(r.grid)), ("block", blood.drive_core.json_str(r.block)),
-    ])
-}
-
-priv fn gpu_json_static_row(r: GpuStaticKernelRow) -> str {
-    blood.drive_core.json_obj([
-        ("name", blood.drive_core.json_str(r.name)), ("cubin_bytes", "${r.cubin_bytes}"),
-        ("regs", "${r.regs}"), ("smem_bytes", "${r.smem_bytes}"), ("stack_bytes", "${r.stack_bytes}"),
-        ("spill_stores", "${r.spill_stores}"), ("spill_loads", "${r.spill_loads}"),
-        ("barriers", "${r.barriers}"), ("ptx", gpu_json_ptx(r.ptx)), ("sass", gpu_json_sass(r.sass)),
-    ])
 }
 
 pub fn render_gpu_static_text(report: GpuStaticReport) -> str {
@@ -1123,15 +1039,6 @@ pub fn render_gpu_static_text(report: GpuStaticReport) -> str {
     out
 }
 
-pub fn render_gpu_static_json(report: GpuStaticReport) -> str {
-    let rows = blood.drive_core.json_list([gpu_json_static_row(r) for r in report.kernels])
-    blood.drive_core.json_obj([
-        ("schema_version", "1"), ("kind", "\"blood.gpu.static\""),
-        ("pkg", blood.drive_core.json_str(report.pkg)), ("arch", blood.drive_core.json_str(report.arch)),
-        ("ptx", gpu_json_ptx(report.ptx)), ("sass", gpu_json_sass(report.sass)), ("kernels", rows),
-    ])
-}
-
 pub fn render_gpu_runtime_text(report: GpuRuntimeReport) -> str {
     let out = "GPU runtime profile: ${report.meta.device} ${report.meta.arch} backend=${report.meta.backend} uuid=${report.meta.uuid}\n"
     out.push("kind  name  count  total_ns  pct  min_ns  p50_ns  p95_ns  max_ns  bytes  GB/s  grid  block  smem  regs\n")
@@ -1139,55 +1046,6 @@ pub fn render_gpu_runtime_text(report: GpuRuntimeReport) -> str {
         out.push("${gpu_trace_kind_name(r.kind)}  ${r.name}  ${r.count}  ${r.total_ns}  ${std.text.fmt_f64_fixed(r.pct, 2u64)}%  ${r.min_ns}  ${r.p50_ns}  ${r.p95_ns}  ${r.max_ns}  ${r.total_bytes}  ${std.text.fmt_f64_fixed(r.bw_gbs, 3u64)}  ${r.grid}  ${r.block}  ${r.smem_bytes}  ${r.regs}\n")
     }
     out
-}
-
-pub fn render_gpu_runtime_json(report: GpuRuntimeReport) -> str {
-    let meta = blood.drive_core.json_obj([
-        ("backend", blood.drive_core.json_str(report.meta.backend)),
-        ("device", blood.drive_core.json_str(report.meta.device)),
-        ("arch", blood.drive_core.json_str(report.meta.arch)),
-        ("uuid", blood.drive_core.json_str(report.meta.uuid)),
-    ])
-    blood.drive_core.json_obj([
-        ("schema_version", "1"), ("kind", "\"blood.gpu.runtime\""), ("meta", meta),
-        ("total_ns", "${report.total_ns}"), ("total_bytes", "${report.total_bytes}"),
-        ("event_count", "${report.event_count}"),
-        ("kernels", blood.drive_core.json_list([gpu_json_summary(r) for r in report.kernels])),
-        ("ncu", blood.drive_core.json_list([gpu_json_ncu(r) for r in report.ncu])),
-    ])
-}
-
-pub fn render_gpu_asm_text(kernel: str, ptx: str, sass: str) -> str {
-    let pa = audit_ptx(ptx)
-    let sa = audit_sass(sass)
-    "GPU asm: $kernel\nPTX: f64_ops=${pa.f64_ops} calls=${pa.func_calls} traps=${pa.traps} mma_sync=${pa.mma_sync} tcgen05_mma=${pa.tcgen05_mma}\nSASS: insns=${sa.total_insns} ffma=${sa.ffma} hmma=${sa.hmma} utcomma=${sa.utcomma} local=${sa.ldl}/${sa.stl}\n--- PTX ---\n$ptx\n--- SASS ---\n$sass\n"
-}
-
-pub fn render_gpu_asm_diff_text(kernel: str, before_ptx: str, before_sass: str, after_ptx: str, after_sass: str) -> str {
-    let bp = audit_ptx(before_ptx)
-    let ap = audit_ptx(after_ptx)
-    let bs = audit_sass(before_sass)
-    let asa = audit_sass(after_sass)
-    let out = "GPU asm diff: $kernel\nPTX instructions: f64 ${bp.f64_ops} -> ${ap.f64_ops}, calls ${bp.func_calls} -> ${ap.func_calls}, traps ${bp.traps} -> ${ap.traps}\nSASS instructions: ${bs.total_insns} -> ${asa.total_insns}, FFMA ${bs.ffma} -> ${asa.ffma}, HMMA ${bs.hmma} -> ${asa.hmma}\n"
-    let before = before_sass.split("\n")
-    let after = after_sass.split("\n")
-    let prefix = 0u64
-    while prefix < before.len() && prefix < after.len() && before[prefix] == after[prefix] { prefix += 1u64 }
-    let suffix = 0u64
-    while suffix < before.len() - prefix && suffix < after.len() - prefix && before[before.len() - 1u64 - suffix] == after[after.len() - 1u64 - suffix] { suffix += 1u64 }
-    out.push("--- before/$kernel.sass\n+++ after/$kernel.sass\n@@ -${prefix + 1u64},${before.len() - prefix - suffix} +${prefix + 1u64},${after.len() - prefix - suffix} @@\n")
-    for line in before[prefix..(before.len() - suffix)] { out.push("-$line\n") }
-    for line in after[prefix..(after.len() - suffix)] { out.push("+$line\n") }
-    out
-}
-
-pub fn render_gpu_asm_json(kernel: str, ptx: str, sass: str) -> str {
-    blood.drive_core.json_obj([
-        ("schema_version", "1"), ("kind", "\"blood.gpu.asm\""),
-        ("kernel", blood.drive_core.json_str(kernel)),
-        ("ptx_audit", gpu_json_ptx(audit_ptx(ptx))), ("sass_audit", gpu_json_sass(audit_sass(sass))),
-        ("ptx", blood.drive_core.json_str(ptx)), ("sass", blood.drive_core.json_str(sass)),
-    ])
 }
 
 priv fn gpu_env_with(overrides: Vec<str>) -> Vec<str> needs { std.os.Libc } {
@@ -1213,7 +1071,7 @@ priv fn gpu_run_candidates(candidates: Vec<str>, args: Vec<str>, work_dir: str, 
     for candidate in candidates {
         last = candidate.clone()
         let cmd = std.sys.command(candidate)
-        for arg in args { std.sys.arg(mut cmd, arg.clone()) }
+        for arg in args { std.sys.arg(mut cmd, arg) }
         if work_dir != "" { std.sys.in_dir(mut cmd, work_dir) }
         cmd.env = .Some(env.clone())
         let ran: Option<std.sys.Output> = provide { std.sys.SystemProcess } { try std.sys.Process.run_status(cmd) }
@@ -1327,14 +1185,14 @@ pub fn gpu_profile_exec(bin: str, args: [str], backend: GpuProfBackend, work_dir
             let report_base = blood.drive_core.path_join_sep(dir, "blood-gpu-nsys")
             let profile_args: Vec<str> = ["profile", "--force-overwrite=true", "--trace=cuda,nvtx", "-o", report_base.clone(), bin.clone()]
             for a in argv { profile_args.push(a.clone()) }
-            let profiled = match gpu_run_candidates(tool.clone(), profile_args, "", []) {
+            let profiled = match gpu_run_candidates(tool, profile_args, "", []) {
                 .Ok(v) => v
                 .Err(e) => return .Err(e)
             }
             if !gpu_output_ok(profiled) { return .Err(gpu_output_error("nsys profile", profiled)) }
             let report_file = "$report_base.nsys-rep"
             let kern_args: Vec<str> = ["stats", "--force-export=true", "-r", "cuda_gpu_kern_sum", "-f", "csv", report_file.clone()]
-            let kern_out = match gpu_run_candidates(tool.clone(), kern_args, dir, []) {
+            let kern_out = match gpu_run_candidates(tool, kern_args, dir, []) {
                 .Ok(v) => v
                 .Err(e) => return .Err(e)
             }
@@ -1518,14 +1376,14 @@ priv fn gpu_write_pprof(path: str, p: blood.drive_core.PprofProfile) -> Result<(
 
 /// Builds static GPU reports (ptxas stats, ELF `.text.*` sizes, PTX and SASS audits) for every
 /// embedded `(pkg, arch)` image.
-pub fn gpu_build_static_reports(embedded: GpuEmbedResult, scratch: str, filter: str, with_lines: bool) -> Vec<GpuStaticReport> needs { std.os.Libc, std.sys.Fs } {
+pub fn gpu_build_static_reports(embedded: GpuEmbedResult, scratch: str, filter: str, with_lines: bool) -> Vec<GpuStaticReport> needs { std.os.Libc } {
     let out: Vec<GpuStaticReport> = []
     let n = if embedded.entries.len() < embedded.reports.len() { embedded.entries.len() } else { embedded.reports.len() }
     for i in 0..n {
         let e = embedded.entries[i]
         let r = embedded.reports[i]
         let cubin_path = blood.drive_core.path_join_sep(scratch, "gpu-static-$i.cubin")
-        let sass_text = match (try std.sys.Fs.write(cubin_path, e.data.clone())) {
+        let sass_text = match (try std.fs_ops.write_atomic(cubin_path, e.data.view_of())) {
             .Ok(_) => match gpu_disasm_cubin(cubin_path, with_lines) {
                 .Ok(txt) => txt
                 .Err(_) => ""
@@ -1533,7 +1391,7 @@ pub fn gpu_build_static_reports(embedded: GpuEmbedResult, scratch: str, filter: 
             .Err(_) => ""
         }
         std.os.unlink_quiet(cubin_path)
-        let rep = build_gpu_static_report(e.pkg, e.arch, e.data.view_of(), r.ptx_text, r.ptxas_log, sass_text, filter)
+        let rep = build_gpu_static_report(e, r, sass_text, filter)
         if filter == "" || rep.kernels.len() > 0u64 {
             out.push(rep)
         }
@@ -1552,7 +1410,7 @@ pub fn gpu_render_asm_report(
     entry: str,
     fmt: blood.diag.RenderFormat,
     limit: u64 = 0u64,
-) -> Option<blood.diag.Rendered> needs { std.os.Libc, std.sys.Fs } {
+) -> Option<blood.diag.Rendered> needs { std.os.Libc } {
     let fns: Vec<ProfileAsmFn> = []
     let n = if embedded.entries.len() < embedded.reports.len() { embedded.entries.len() } else { embedded.reports.len() }
     let tool = "ptx"
@@ -1562,7 +1420,7 @@ pub fn gpu_render_asm_report(
         let matched: Vec<str> = [k.clone() for k in r.kernels if k.contains(filter)]
         if matched.len() == 0u64 { continue }
         let cubin_path = blood.drive_core.path_join_sep(scratch, "gpu-asm-$i.cubin")
-        let sass_all = match (try std.sys.Fs.write(cubin_path, e.data.clone())) {
+        let sass_all = match (try std.fs_ops.write_atomic(cubin_path, e.data.view_of())) {
             .Ok(_) => match gpu_disasm_cubin(cubin_path, with_lines) {
                 .Ok(txt) => { tool = if with_lines { "ptx+nvdisasm" } else { "ptx+cuobjdump" }; txt }
                 .Err(_) => ""

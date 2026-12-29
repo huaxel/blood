@@ -3,7 +3,7 @@
 /// datalayout, triple, entry linkage and attribute groups are NVPTX-specific.
 namespace compiler;
 
-pub struct NvptxEmitOpts {
+pub struct NvptxEmitOptions {
     pub gpu_arch: str,
     pub no_trap: bool = false,
     pub debug_lines: bool = false,
@@ -167,7 +167,7 @@ priv fn nvptx_struct_row(m: BirModule, def: u32) -> Option<u64> {
 
 /// Emit only the closed call graph rooted at @kernel functions. No host runtime declaration,
 /// wrapper, string, blame site or module flag is admitted into the resulting module.
-pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmitOpts) -> NvptxModule fails { BodyGap } {
+pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, options: NvptxEmitOptions) -> NvptxModule fails { BodyGap } {
     if frames.len() != m.functions.len() {
         fail BodyGap { reason: "NVPTX ownership frame count does not match the module" }
     }
@@ -183,7 +183,7 @@ pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmit
             if !kernel_names.insert(k.sym.clone()) {
                 fail BodyGap { reason: "duplicate NVPTX kernel symbol: ${k.sym}" }
             }
-            if opts.gpu_arch == "sm_89" && k.cluster > 1u32 {
+            if options.gpu_arch == "sm_89" && k.cluster > 1u32 {
                 fail BodyGap { reason: "sm_89 does not support thread-block clusters" }
             }
             roots.push(fi)
@@ -249,10 +249,10 @@ pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmit
     if m.structs.len() > 0u64 || m.enums.len() > 0u64 { populate_nominal_layouts(m, mut memo) }
     let traps = trap_table()
     traps.strip_blame = true
-    let source_file = if opts.source_file != "" { opts.source_file.clone() } else { "kernel.blood" }
+    let source_file = if options.source_file != "" { options.source_file.clone() } else { "kernel.blood" }
     let e = Emit {
         memo,
-        md: if opts.debug_lines { begin_nvptx_line_metadata(COLD_PROF_MD_COUNT, source_file) } else { module_metadata_at(COLD_PROF_MD_COUNT) },
+        md: if options.debug_lines { begin_nvptx_line_metadata(COLD_PROF_MD_COUNT, source_file) } else { module_metadata_at(COLD_PROF_MD_COUNT) },
         traps,
         glue: Vec.new(),
         flags: unit_flags(),
@@ -289,7 +289,7 @@ pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmit
                 nvptx: true,
                 nvptx_max_threads: max_threads,
             },
-            source: if opts.debug_lines { .Some(UnitSource { file: source_file.clone(), name: body_name }) } else { .None },
+            source: if options.debug_lines { .Some(UnitSource { file: source_file.clone(), name: body_name }) } else { .None },
             key: SymbolHash { a: 0, b: 0, c: 0, d: 0 },
             steps: StepCount.Off,
             ops,
@@ -379,8 +379,7 @@ pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmit
                         if !(sd.repr is BirRepr.C) {
                             fail BodyGap { reason: "NVPTX kernel struct parameters require @repr(C) or a transparent scalar" }
                         }
-                        let ptr_seen: Vec<u32> = Vec.new()
-                        if type_carries_pointer(m, mut e.memo.abi, ty, mut ptr_seen) {
+                        if compiler.ty_carries_ptr(m, mut e.memo.abi, ty) {
                             fail BodyGap { reason: "NVPTX kernel struct parameters must contain bits only" }
                         }
                         if !(abi.params[pi] is ParamAbi.AggregateByMovePtr || abi.params[pi] is ParamAbi.RefPtr) {
@@ -578,14 +577,13 @@ pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmit
     }
     for line in ir.split("\n") {
         if !line.contains("@__blood_") || line.contains("@__blood_dyn_smem") { continue }
-        let allowed = false
-        for sym in const_syms {
-            if line.contains(sym) { allowed = true; break }
-        }
+        let allowed = for sym in const_syms {
+            if line.contains(sym) { break true }
+        } else { false }
         if !allowed { fail BodyGap { reason: "host __blood_ symbol survived NVPTX emission" } }
     }
     let trap_count = nvptx_count_needle(functions_ir, "call void @llvm.trap()")
-    if opts.no_trap && trap_count > 0u64 {
+    if options.no_trap && trap_count > 0u64 {
         fail BodyGap { reason: "NVPTX module contains llvm.trap but traps are disabled" }
     }
     NvptxModule { ir, kernels, functions: reachable.len(), trap_count, kernel_specs, all_fast_math }

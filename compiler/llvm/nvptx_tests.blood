@@ -49,7 +49,7 @@ priv fn nvptx_module(types: Vec<BirTypeNode>, functions: Vec<BirFunction>) -> Bi
     m
 }
 
-priv fn nvptx_emit_with(m: BirModule, opts: NvptxEmitOpts) -> NvptxModule fails { BodyGap } {
+priv fn nvptx_emit_with(m: BirModule, opts: NvptxEmitOptions) -> NvptxModule fails { BodyGap } {
     let frames: Vec<FnOwnership> = Vec.with_capacity(m.functions.len())
     for row in m.functions {
         let own = row.function.counted.clone() ?? fail BodyGap { reason: "test function has no ownership" }
@@ -59,7 +59,7 @@ priv fn nvptx_emit_with(m: BirModule, opts: NvptxEmitOpts) -> NvptxModule fails 
 }
 
 priv fn nvptx_emit(m: BirModule) -> NvptxModule fails { BodyGap } {
-    nvptx_emit_with(m, NvptxEmitOpts { gpu_arch: "sm_90a" })?
+    nvptx_emit_with(m, NvptxEmitOptions { gpu_arch: "sm_90a" })?
 }
 
 priv fn nvptx_gap(m: BirModule) -> str {
@@ -387,7 +387,7 @@ test "NVPTX trap counts include calls but not the intrinsic declaration" {
     assert emitted.ir.count("call void @llvm.trap()") != emitted.ir.count("@llvm.trap()")
 
     let gap = try {
-        let _ = nvptx_emit_with(m, NvptxEmitOpts { gpu_arch: "sm_90a", no_trap: true })?
+        let _ = nvptx_emit_with(m, NvptxEmitOptions { gpu_arch: "sm_90a", no_trap: true })?
         ""
     } catch {
         BodyGap { reason } => reason
@@ -457,7 +457,7 @@ test "NVPTX rejects modules without kernels and mismatched ownership frames" {
     let kernel = nvptx_kernel_fn(0, "frame_mismatch")
     let with_kernel = nvptx_module([.Unit], [kernel])
     let gap = try {
-        let _ = emit_nvptx_module(with_kernel, [], NvptxEmitOpts { gpu_arch: "sm_90a" })?
+        let _ = emit_nvptx_module(with_kernel, [], NvptxEmitOptions { gpu_arch: "sm_90a" })?
         ""
     } catch {
         BodyGap { reason } => reason

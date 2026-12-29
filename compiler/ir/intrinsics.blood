@@ -580,7 +580,7 @@ priv const ROW_BUF_DROP_FROM_DISCARD: Row = Row { id: .BufDropFromDiscard, ..ROW
 
 priv const ROW_PTX_ASM: Row = Row { id: .PtxAsm, total: false, deterministic: false, worker_sync: false, result: .Absent, args: [], caps: blood.Cap.Unsafe.bit(), types: [], ret: .Unit }
 
-pub const ROWS: [Row; 184] = [
+pub const ROWS: [Row; 183] = [
     ROW_SIZE_OF, ROW_ALIGN_OF, ROW_ATOMIC_ADDR, ROW_ATOMIC_COMPARE_EXCHANGE, ROW_ATOMIC_COMPARE_EXCHANGE_AT, ROW_ATOMIC_FENCE,
     ROW_ATOMIC_FETCH_ADD, ROW_ATOMIC_FETCH_ADD_AT, ROW_ATOMIC_FETCH_AND, ROW_ATOMIC_FETCH_AND_AT, ROW_ATOMIC_FETCH_OR, ROW_ATOMIC_FETCH_OR_AT,
     ROW_ATOMIC_FETCH_SUB, ROW_ATOMIC_FETCH_SUB_AT, ROW_ATOMIC_INTO_INNER, ROW_ATOMIC_LOAD, ROW_ATOMIC_LOAD_AT, ROW_ATOMIC_STORE,

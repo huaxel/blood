@@ -1798,7 +1798,7 @@ pub fn reg_carries_pointer(m: BirModule, mut memo: AbiMemo, f: BirFunction, reg:
 /// Out-of-range type ids and missing nominal rows fail closed (`true`; OOB without allocating
 /// `memo.carries_ptr`), and deferred cyclic walks flush `ids` to `MemoCell.No` only once the root
 /// settles without a witness.
-priv fn ty_carries_ptr(m: BirModule, mut memo: AbiMemo, ty: u32) -> bool {
+pub fn ty_carries_ptr(m: BirModule, mut memo: AbiMemo, ty: u32) -> bool {
     if type_pred_known(m, memo, ty, .CarriesPtr) is .Some(v) { return v }
     let nt = m.types.len()
     let slot = ty.to_u64()

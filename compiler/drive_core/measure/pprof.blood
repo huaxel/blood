@@ -332,60 +332,8 @@ pub fn pprof_encode_gzip(p: PprofProfile) -> Vec<u8> {
     std.compress.gzip.compress(raw.view_of())
 }
 
-priv fn pprof_i64_from_u64(value: u64) -> i64 {
-    if value > std.i64.MAX.to_u64() { std.i64.MAX } else { value.to_i64() }
-}
-
-priv fn pprof_sat_add_u64(a: u64, b: u64) -> u64 {
-    if std.u64.MAX - a < b { std.u64.MAX } else { a + b }
-}
-
-/// Converts the compiler's own stage profile without charging slow children and their stage twice.
-pub fn run_profile_to_pprof(prof: RunProfile) -> PprofProfile {
-    let samples: Vec<PprofSample> = []
-    for stage in profile_stages() {
-        if !(stage.wire_ordinal() < prof.stats.len()) { continue }
-        let stat = prof.stats[stage.wire_ordinal()]
-        if stat.calls == 0u64 && stat.total_ns == 0u64 && stat.rss_delta_bytes == 0i64 { continue }
-        let stage_name = stage.name()
-        let child_ns = 0u64
-        for item in prof.slow {
-            if !(item.stage == stage) { continue }
-            child_ns = pprof_sat_add_u64(child_ns, item.ns)
-            samples.push(PprofSample {
-                frames_leaf_first: [
-                    PprofFrame { name: item.name.clone() },
-                    PprofFrame { name: stage_name.clone() },
-                ],
-                values: [1i64, pprof_i64_from_u64(item.ns), 0i64],
-            })
-        }
-        let self_ns = if stat.exclusive_ns > child_ns { stat.exclusive_ns - child_ns } else { 0u64 }
-        samples.push(PprofSample {
-            frames_leaf_first: [PprofFrame { name: stage_name.clone() }],
-            values: [pprof_i64_from_u64(stat.calls), pprof_i64_from_u64(self_ns), stat.rss_delta_bytes],
-        })
-    }
-    PprofProfile {
-        sample_types: [
-            PprofValueType { kind: "samples", unit: "count" },
-            PprofValueType { kind: "time", unit: "nanoseconds" },
-            PprofValueType { kind: "rss_delta", unit: "bytes" },
-        ],
-        samples,
-        duration_nanos: pprof_i64_from_u64(prof.wall_ns),
-        default_sample_type: "time",
-    }
-}
-
 /// Writes any pprof profile as `.pb.gz`, atomically replacing `path`.
 pub fn write_pprof_gzip(path: str, p: PprofProfile) needs { std.os.Libc } fails { std.os.Errno } {
     let bytes = pprof_encode_gzip(p)
-    std.fs_ops.write_atomic(path, bytes.view_of())?
-}
-
-/// Writes the compiler's own stage profile as `.pb.gz`, atomically replacing `path`.
-pub fn write_self_profile_pprof(path: str, prof: RunProfile) needs { std.os.Libc } fails { std.os.Errno } {
-    let bytes = pprof_encode_gzip(run_profile_to_pprof(prof))
     std.fs_ops.write_atomic(path, bytes.view_of())?
 }

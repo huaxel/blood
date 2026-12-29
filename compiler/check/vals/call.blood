@@ -303,7 +303,7 @@ pub fn v_intrinsic(env: Env, mut s: State, op: str, args: Vec<CArg>, type_args: 
             passed.push(a)
         }
         let Option.Some(pending) = v_intrinsic_operands(env, mut s, row, passed)? else { return v_dead(mut s, ty, origin) }
-        return v_intrinsic_emit(mut s, row, pending, type_args, ty, origin, ptx: op.clone())?
+        return v_intrinsic_emit(mut s, row, pending, type_args, ty, origin, .None, op.clone())?
     }
     v_check_intrinsic_view(env, mut s, row, args, ty)?
     v_intrinsic_args(env, mut s, row, args, type_args, ty, origin)?

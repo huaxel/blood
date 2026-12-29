@@ -195,16 +195,6 @@ test "GPU Perfetto export preserves fractional microseconds and escapes strings"
     assert json.contains("process_name") && json.contains("thread_name")
 }
 
-test "theoretical occupancy applies register warp CTA and shared memory limits" {
-    assert gpu_theoretical_occupancy_pct("sm_90a", 32u32, 256u32, 0u64) == 100u32
-    assert gpu_theoretical_occupancy_pct("sm_90a", 64u32, 256u32, 0u64) == 50u32
-    assert gpu_theoretical_occupancy_pct("sm_89", 64u32, 256u32, 0u64) == 66u32
-    assert gpu_theoretical_occupancy_pct("sm_120a", 32u32, 256u32, 0u64) == 100u32
-    assert gpu_theoretical_occupancy_pct("sm_90a", 32u32, 256u32, 228u64 * 1024u64 + 1u64) == 0u32
-    assert gpu_theoretical_occupancy_pct("unknown", 32u32, 256u32, 0u64) == 0u32
-    assert gpu_theoretical_occupancy_pct("sm_90a", 32u32, 0u32, 0u64) == 0u32
-}
-
 priv fn gpu_cubin_fixture() -> Vec<u8> {
     let raw: Vec<u8> = []
     raw.resize_u8(256u64, 0u8)
@@ -306,33 +296,18 @@ test "NCU wide CSV reads the same basic metrics" {
     assert rows[0u64].grid == "4,1,1" && rows[0u64].block == "64,1,1"
 }
 
-test "static report joins cubin PTX and SASS and all JSON renderers are versioned" {
+test "static report joins cubin PTX and SASS and text renderers stay live" {
     let ptx = ".visible .entry foo() {\n add.f64 %d0, %d0, %d1;\n ret;\n}\n"
     let sass = "Function : foo\n/*0000*/ FFMA R0, R1, R2, R3;\n"
-    let report = build_gpu_static_report("demo", "sm_90a", gpu_cubin_fixture().view_of(), ptx, "", sass, "")
+    let entry = blood.emit.GpuImageEntry { pkg: "demo", arch: "sm_90a", data: gpu_cubin_fixture() }
+    let emitted = blood.emit.NvptxReport {
+        out: "", gpu_arch: "sm_90a", ptx_version: "92", kernels: ["foo"], functions: 1u64,
+        trap_count: 0u64, ptxas_log: "", ptx_text: ptx.clone(),
+    }
+    let report = build_gpu_static_report(entry, emitted, sass, "")
     assert report.kernels.len() == 1u64
     assert report.kernels[0u64].name == "foo" && report.kernels[0u64].cubin_bytes == 0x1234u64
     assert report.kernels[0u64].ptx.f64_ops == 1u64 && report.kernels[0u64].sass.ffma == 1u64
-    let static_json = render_gpu_static_json(report)
-    let runtime_json = render_gpu_runtime_json(gpu_test_report())
-    let asm_json = render_gpu_asm_json("foo", ptx, sass)
-    let static_value = std.json.decode<std.json.Value>(static_json)?
-    let runtime_value = std.json.decode<std.json.Value>(runtime_json)?
-    let asm_value = std.json.decode<std.json.Value>(asm_json)?
-    assert static_value is std.json.Value.Object { .. }
-    assert runtime_value is std.json.Value.Object { .. }
-    assert asm_value is std.json.Value.Object { .. }
-    assert static_json.contains("\"schema_version\":1")
-    assert runtime_json.contains("\"schema_version\":1")
-    assert asm_json.contains("\"schema_version\":1")
     assert render_gpu_static_text(report).contains("GPU static profile: demo sm_90a")
     assert render_gpu_runtime_text(gpu_test_report()).contains("alpha")
-    assert render_gpu_asm_text("foo", ptx, sass).contains("--- SASS ---")
-}
-
-test "assembly diff identifies removed and added SASS lines" {
-    let diff = render_gpu_asm_diff_text("foo", "", "FFMA R0;\nEXIT;", "", "DADD R0;\nEXIT;")
-    assert diff.contains("--- before/foo.sass")
-    assert diff.contains("-FFMA R0;")
-    assert diff.contains("+DADD R0;")
 }

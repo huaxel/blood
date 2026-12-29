@@ -124,7 +124,7 @@ pub fn qv2_build_gpu_images(
     fmt: blood.diag.RenderFormat,
     verb: str,
 ) -> Result<GpuEmbedResult, GpuEmbedError> needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
-    let arches = match blood.emit.nvptx_resolve_gpu_arches(opts.cli_gpu_arch, opts.is_cross, opts.allow_empty_arch) {
+    let arches = match blood.emit.nvptx_resolve_gpu_arches(opts.cli_gpu_arch, blood.emit.NvptxArchOptions { is_cross: opts.is_cross, allow_empty: opts.allow_empty_arch }) {
         .Ok(value) => value,
         .Err(message) => return .Err(.Refused(message)),
     }
@@ -172,7 +172,7 @@ pub fn qv2_build_gpu_images(
                 let contexts = query_issue_contexts(mut kcs, sites)
                 if script_source is .Some(source) { script_source_remap_contexts(source, mut contexts) }
                 let rendered = if fmt is .Json {
-                    qv2_json_render(mut kcs, 0, kreq, contexts, [], .None, false, .None)
+                    qv2_json_with_output(mut kcs, 0, kreq, contexts, [], .None, false, .None)
                 } else {
                     qv2_render_verdict(kcs.result.issues.view_of(), fmt, verb, contexts)
                 }
@@ -206,7 +206,7 @@ pub fn qv2_build_gpu_images(
                     keep_ptx: opts.keep_ptx,
                     source_file: matching[0].path.clone(),
                 },
-                opts.cache_dir.clone(),
+                opts.cache_dir,
                 opts.cache_writable && !opts.read_only_store,
             )) {
                 .Ok(value) => value,

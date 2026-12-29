@@ -207,7 +207,7 @@ pub struct GpuBencher {
 }
 
 /// Opens a device and its two timing events on the default stream. Graph mode allocates a capture stream.
-pub fn GpuBencher.with_config(name: str, cfg: BenchConfig, device: i32 = 0i32) -> GpuBencher fails { std.gpu.Error } {
+pub fn GpuBencher.with_config(name: str, config: BenchConfig, device: i32 = 0i32) -> GpuBencher fails { std.gpu.Error } {
     let dev = std.gpu.open(device)?
     let e0 = try { dev.event_create()? } catch { e => { dev.close(); fail e } }
     let e1 = try { dev.event_create()? } catch { e => {
@@ -215,11 +215,11 @@ pub fn GpuBencher.with_config(name: str, cfg: BenchConfig, device: i32 = 0i32) -
         dev.close()
         fail e
     } }
-    let bytes_per_iter = cfg.bytes_per_iter ?? 0u64
+    let bytes_per_iter = config.bytes_per_iter ?? 0u64
     GpuBencher {
         dev,
         name: name.clone(),
-        schedule: gpu_schedule_new(cfg),
+        schedule: gpu_schedule_new(config),
         e0,
         e1,
         stream: 0u64,

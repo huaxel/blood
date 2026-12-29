@@ -65,6 +65,7 @@ pub fn args_new() -> Args {
 
 priv fn gpu_slice_ptr<T>(xs: [T]) -> u64 = @intrinsic("rt_slice_ptr");
 @repr(transparent)
+@derive(Copy)
 priv struct GpuValue<T: Copy> { priv value: T }
 priv fn gpu_value_addr<T: Copy>(v: GpuValue<T>) -> u64 = @intrinsic("atomic_addr");
 priv fn gpu_memcpy(dst: u64, doff: u64, src: u64, soff: u64, n: u64) = @intrinsic("rt_memcpy");
@@ -434,7 +435,6 @@ priv extern service CudaEnvSys {
 @repr(C)
 priv struct CudaTimespec { priv sec: i64, priv nsec: i64 }
 
-@derive(Copy)
 @repr(C)
 priv struct CudaLaunchAttribute { priv id: u32, priv pad: u32, priv value: [u64; 8] }
 
@@ -777,7 +777,9 @@ pub fn device_count() -> i32 {
     if !std.os.linux() { return 0i32 }
     gpu_lock();
     defer gpu_unlock();
-    let s: u64 = gpu_driver_locked() catch { _ => return 0i32 };
+    let s: u64 = gpu_driver_locked() catch {
+        Error.Unavailable { .. } | Error.NoImage { .. } | Error.NoKernel { .. } | Error.Driver { .. } | Error.InvalidArg { .. } => return 0i32
+    };
     let cached: u64 = gpu_load_u64(s, ST_DEVICE_COUNT);
     if cached != 0u64 { return (cached - 1u64).to_i32() }
     let count: i32 = 0i32;
@@ -791,7 +793,7 @@ pub fn device_count() -> i32 {
 priv fn gpu_device_string(slot: u64, base: u64, len: u64) -> str {
     let out: Vec<u8> = Vec.with_capacity(len);
     for i in 0..len { out.push(gpu_load_u8(slot, base + i)) }
-    std.text.from_utf8(out) catch { std.Malformed { .. } => "" }
+    std.text.from_utf8(out) catch { std.Malformed { .. } => "invalid-device-text" }
 }
 
 pub fn Device.ordinal(d: Device) -> i32 { d.ord }
@@ -828,7 +830,7 @@ pub fn Device.uuid(d: Device) -> str {
         out.push(gpu_hex_digit(b >> 4u8));
         out.push(gpu_hex_digit(b & 15u8));
     }
-    std.text.from_utf8(out) catch { std.Malformed { .. } => "" }
+    std.text.from_utf8(out) catch { std.Malformed { .. } => "invalid-device-text" }
 }
 
 priv fn gpu_device_word(d: Device, field: u64) -> u64 {
@@ -952,7 +954,7 @@ pub fn Device.copy_d2h<T: Copy>(d: Device, mut dst: [T], src: Buf<T>, stream: u6
 pub fn Device.upload<T: Copy>(d: Device, src: [T]) -> Buf<T> fails { Error } {
     let out: Buf<T> = d.alloc<T>(src.len())?;
     d.copy_h2d(out, src) catch { e => {
-        d.free(out) catch { _ => () };
+        d.free(out) catch { cleanup => fail cleanup };
         fail e
     } };
     out
@@ -1330,15 +1332,15 @@ priv fn gpu_launch_locked(s: u64, sym: str, cfg: Launch, args: Args) fails { Err
     gpu_check("cuLaunchKernel", rc)?;
 }
 
-pub fn launch_raw(sym: str, cfg: Launch, args: Args) fails { Error } {
+pub fn launch_raw(sym: str, config: Launch, args: Args) fails { Error } {
     gpu_lock();
     defer gpu_unlock();
-    let s: u64 = gpu_device_locked(cfg.device, false)?;
-    gpu_launch_locked(s, sym, cfg, args)?;
+    let s: u64 = gpu_device_locked(config.device, false)?;
+    gpu_launch_locked(s, sym, config, args)?;
 }
 
-pub fn Device.launch(d: Device, sym: str, cfg: Launch, args: Args) fails { Error } {
-    let actual: Launch = cfg;
+pub fn Device.launch(d: Device, sym: str, config: Launch, args: Args) fails { Error } {
+    let actual: Launch = config;
     actual.device = d.ord;
     launch_raw(sym, actual, args)?;
 }
@@ -1541,8 +1543,11 @@ priv fn gpu_clear_device_caches(s: u64, ordinal: i32) -> bool {
     ok
 }
 
-/// Drops one `open` reference. The last close flushes tracing, releases cached modules/graphs and
-/// the primary context; lazy `launch_raw` initialization does not invent an `open` reference.
+/// Drops one `open` reference; lazy `launch_raw` initialization does not invent a reference.
+/// Non-last closes only decrement the count. The last close makes a best-effort attempt to flush
+/// tracing, synchronize, free L2 storage, release cached modules/graphs, and release the primary
+/// context, then always retires the logical device slot. This void API cannot report driver errors;
+/// after a failed driver teardown, unreleased driver resources remain reclaimed only at process exit.
 pub fn Device.close(d: Device) {
     if !std.os.linux() { return }
     gpu_lock();
@@ -1551,27 +1556,25 @@ pub fn Device.close(d: Device) {
     if s == 0u64 || d.ord < 0i32 || d.ord.to_u64() >= GPU_MAX_DEVICES { return }
     let slot: u64 = gpu_device_slot(s, d.ord);
     if gpu_load_u64(slot, DEV_READY) == 0u64 { return }
-    let set_rc: i32 = provide { CudaDlSys } { CudaDlSys.cu_ctx_set(gpu_fp(s, FP_CTX_SET), gpu_load_u64(slot, DEV_CONTEXT)) };
-    if set_rc != 0i32 { return }
-    gpu_trace_drain_locked(s);
     let refs: u64 = gpu_load_u64(slot, DEV_REFS);
+    if refs == 0u64 { return }
     if refs > 1u64 {
         gpu_store_u64(slot, DEV_REFS, refs - 1u64);
         return
     }
-    if refs == 0u64 { return }
-    let sync_rc: i32 = provide { CudaDlSys } { CudaDlSys.cu_ctx_sync(gpu_fp(s, FP_CTX_SYNC)) };
-    if sync_rc != 0i32 { return }
+    let set_rc: i32 = provide { CudaDlSys } { CudaDlSys.cu_ctx_set(gpu_fp(s, FP_CTX_SET), gpu_load_u64(slot, DEV_CONTEXT)) };
+    if set_rc == 0i32 { gpu_trace_drain_locked(s) }
+    let _ = provide { CudaDlSys } { CudaDlSys.cu_ctx_sync(gpu_fp(s, FP_CTX_SYNC)) };
     let l2: u64 = gpu_load_u64(slot, DEV_L2_PTR);
     if l2 != 0u64 {
         let free_rc: i32 = provide { CudaDlSys } { CudaDlSys.cu_mem_free(gpu_fp(s, FP_MEM_FREE), l2) };
-        if free_rc != 0i32 { return }
-        gpu_store_u64(slot, DEV_L2_PTR, 0u64);
-        gpu_store_u64(slot, DEV_L2_ALLOC, 0u64);
+        if free_rc == 0i32 {
+            gpu_store_u64(slot, DEV_L2_PTR, 0u64);
+            gpu_store_u64(slot, DEV_L2_ALLOC, 0u64);
+        }
     }
-    if !gpu_clear_device_caches(s, d.ord) { return }
-    let release_rc: i32 = provide { CudaDlSys } { CudaDlSys.cu_primary_release(gpu_fp(s, FP_PRIMARY_RELEASE), gpu_load_u64(slot, DEV_HANDLE).to_i32()) };
-    if release_rc != 0i32 { return }
+    let _ = gpu_clear_device_caches(s, d.ord);
+    let _ = provide { CudaDlSys } { CudaDlSys.cu_primary_release(gpu_fp(s, FP_PRIMARY_RELEASE), gpu_load_u64(slot, DEV_HANDLE).to_i32()) };
     gpu_store_u64(slot, DEV_REFS, 0u64);
     gpu_store_u64(slot, DEV_READY, 0u64);
 }
@@ -1838,9 +1841,3 @@ pub fn flush_trace() {
     let s: u64 = std.rt.atomic_load_at<u64>(std.rt.root_at(std.rt.ROOT_GPU_STATE), std.sync.Ordering.Acquire);
     if s != 0u64 { gpu_trace_drain_locked(s) }
 }
-
-
-
-
-
-

@@ -1527,7 +1527,7 @@ fn qv2_artifacts(
             release_session_for_emit(mut cs, mut link)
             blood.drive_core.advance_span(mut prof, mut phase, .Emit)
             let effective_gpu_arch = if gpu_arch == "" {
-                let arches = match blood.emit.nvptx_resolve_gpu_arches("", false, false) {
+                let arches = match blood.emit.nvptx_resolve_gpu_arches("", blood.emit.NvptxArchOptions {}) {
                     .Ok(value) => value,
                     .Err(message) => fail HostRefusal { text: message },
                 }

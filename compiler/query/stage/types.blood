@@ -359,7 +359,7 @@ priv fn qt_types_start<R: blood_core.Reads + FrontReads>(mut ctx: R, mut v: Sigs
                 code: blood.Code.ServiceWiring,
                 args: [blood.DiagArg.Word { text: "`${who}` declares `@ptx`, which requires a local package declaring `ffi`" }],
             }
-            return .Done(qt_outputs(qt_rejected(mut ctx, QtClosure {}, who, [diag])?, []))
+            return .Done(qt_outputs(qt_rejected(mut ctx, QtClosure {}, who, [diag], [])?, []))
         }
     }
     let declaration = qt_declaration(v.env.sig_view(own_row.to_u64()))

@@ -106,7 +106,7 @@ priv fn nvptx_log(stdout: str, stderr: str) -> str {
 priv fn nvptx_try_tool(candidates: Vec<str>, args: Vec<str>) -> Option<std.sys.Output> needs { std.os.Libc } {
     for candidate in candidates {
         let cmd = std.sys.command(candidate)
-        for arg in args { std.sys.arg(mut cmd, arg.clone()) }
+        for arg in args { std.sys.arg(mut cmd, arg) }
         let ran: Option<std.sys.Output> = provide { std.sys.SystemProcess } {
             try {
                 .Some(std.sys.Process.run_status(cmd)?)
@@ -126,7 +126,7 @@ priv fn nvptx_run_tool(candidates: Vec<str>, args: Vec<str>, at: str) -> std.sys
     for candidate in candidates {
         last_path = candidate.clone()
         let cmd = std.sys.command(candidate)
-        for arg in args { std.sys.arg(mut cmd, arg.clone()) }
+        for arg in args { std.sys.arg(mut cmd, arg) }
         let ran: Option<std.sys.Output> = provide { std.sys.SystemProcess } {
             try {
                 .Some(std.sys.Process.run_status(cmd)?)
@@ -231,17 +231,23 @@ pub fn nvptx_detect_gpu_arches() -> Vec<str> needs { std.os.Libc } {
     arches
 }
 
-pub fn nvptx_resolve_gpu_arches(cli_arg: str, is_cross: bool, allow_empty: bool) -> Result<Vec<str>, str> needs { std.os.Libc } {
+@derive(Copy)
+pub struct NvptxArchOptions {
+    pub is_cross: bool = false,
+    pub allow_empty: bool = false,
+}
+
+pub fn nvptx_resolve_gpu_arches(cli_arg: str, options: NvptxArchOptions) -> Result<Vec<str>, str> needs { std.os.Libc } {
     if cli_arg != "" { return nvptx_parse_arch_list(cli_arg) }
     let env = blood.drive_core.env_text("BLOOD_GPU_ARCH")
     if blood.drive_core.env_value_disabled(env) { return .Ok([]) }
     if env != "" { return nvptx_parse_arch_list(env) }
-    if is_cross {
-        if allow_empty { return .Ok([]) }
+    if options.is_cross {
+        if options.allow_empty { return .Ok([]) }
         return .Err("cross-compiling a target with @kernel functions requires --gpu-arch=... or BLOOD_GPU_ARCH")
     }
     let detected = nvptx_detect_gpu_arches()
-    if detected.len() == 0u64 && !allow_empty {
+    if detected.len() == 0u64 && !options.allow_empty {
         return .Err("cannot auto-detect GPU architecture (no supported NVIDIA GPU found via nvidia-smi); pass --gpu-arch=sm_89|sm_90a|sm_100a|sm_103a|sm_120a or set BLOOD_GPU_ARCH")
     }
     .Ok(detected)
@@ -490,7 +496,7 @@ priv fn nvptx_finish_report(
         if spills > 0u64 { warnings.push("kernel '${s.name}' has $spills bytes of spill traffic") }
         if s.stack_bytes > 0u64 { warnings.push("kernel '${s.name}' uses a ${s.stack_bytes}-byte stack frame") }
     }
-    if f64_count > 0u64 { warnings.push("PTX contains $f64_count .f64 operations") }
+    if f64_count > 0u64 { warnings.push("PTX contains $f64_count .f64 occurrences (including declarations and moves)") }
     if func_call_count > 0u64 { warnings.push("PTX contains $func_call_count out-of-line function calls") }
     NvptxReport {
         out: opts.out.clone(),
@@ -572,7 +578,7 @@ priv fn nvptx_emit_module(prog: blood.query.ClosedBundle, opts: NvptxBuildOpts) 
         frames.push(own)
     }
     try {
-        compiler.emit_nvptx_module(m, frames, compiler.NvptxEmitOpts {
+        compiler.emit_nvptx_module(m, frames, compiler.NvptxEmitOptions {
             gpu_arch: opts.gpu_arch.clone(),
             no_trap: blood.drive_core.env_text("BLOOD_NVPTX_NO_TRAP") == "1",
             debug_lines: opts.symbols,
@@ -602,10 +608,11 @@ priv fn nvptx_find_stat(stats: [PtxasKernelStats], name: str) -> Option<PtxasKer
     .None
 }
 
-/// When `BLOOD_NVPTX_DIFF=1` and `BLOOD_NVPTX_CC` (or `opts.cc_override`) selects an alternate
-/// backend, compile the same LLVM IR through the default clang reference and record per-kernel
-/// register/spill/stack/smem deltas as warnings (failing closed if the reference fails or the
-/// emitted kernel set disagrees).
+/// For cubin output, when `BLOOD_NVPTX_DIFF=1` and `BLOOD_NVPTX_CC` (or `opts.cc_override`)
+/// selects an alternate backend, compile the same LLVM IR through the default clang reference and
+/// record per-kernel ptxas register/spill/stack/smem deltas as warnings. PTX-only output has no
+/// ptxas statistics to compare, so it skips this diff. Reference failures and kernel-set mismatches
+/// fail closed.
 priv fn nvptx_run_diff(
     tmp_base: str,
     tmp_ll: str,
@@ -615,7 +622,7 @@ priv fn nvptx_run_diff(
     ptxas_candidates: Vec<str>,
     mut report: NvptxReport,
 ) needs { std.os.Libc } fails { EmitFault } {
-    if blood.drive_core.env_text("BLOOD_NVPTX_DIFF") != "1" { return }
+    if !(opts.kind is .Cubin) || blood.drive_core.env_text("BLOOD_NVPTX_DIFF") != "1" { return }
     let alt = if opts.cc_override.trim() != "" { opts.cc_override.trim() } else { blood.drive_core.env_text("BLOOD_NVPTX_CC") }
     if alt == "" { return }
     let ref_ptx = "$tmp_base.ref.ptx"
@@ -633,7 +640,6 @@ priv fn nvptx_run_diff(
         "-S", "-o", ref_ptx.clone(), tmp_ll.clone(),
     ], "clang (ref)")?
     nvptx_check_tool(ref_out, "clang (ref)")?
-    if !(opts.kind is .Cubin) { return }
     let ptxas_args: Vec<str> = ["-v", "-arch=${opts.gpu_arch}"]
     if opts.symbols { ptxas_args.push("--generate-line-info") }
     ptxas_args.push(ref_ptx.clone())
@@ -742,11 +748,23 @@ pub fn emit_nvptx_build(prog: blood.query.ClosedBundle, opts: NvptxBuildOpts) ->
     nvptx_compile_emitted(emitted, opts)?
 }
 
-priv fn nvptx_hash_text(mut h: std.hash.Blake3, text: str) {
-    let header: Vec<u8> = []
-    header.push_u64_le(text.len())
-    h.update(header.view_of())
-    h.update(std.bytes.of_str(text).view_of())
+priv fn nvptx_cache_push_text(mut out: Vec<u8>, text: str) {
+    out.push_u64_le(text.len())
+    out.push_bytes(std.bytes.of_str(text))
+}
+
+priv fn nvptx_cubin_cache_key(emitted: compiler.NvptxModule, opts: NvptxBuildOpts, ptx_version: str) -> str needs { std.os.Libc } {
+    let key: Vec<u8> = []
+    nvptx_cache_push_text(mut key, emitted.ir)
+    nvptx_cache_push_text(mut key, opts.gpu_arch)
+    nvptx_cache_push_text(mut key, ptx_version)
+    nvptx_cache_push_text(mut key, opts.opt_flag)
+    nvptx_cache_push_text(mut key, if opts.symbols { "1" } else { "0" })
+    nvptx_cache_push_text(mut key, if emitted.all_fast_math { "1" } else { "0" })
+    // cache-key: order-independent: the tool stamp resolves one clang and one ptxas in fixed roles.
+    nvptx_cache_push_text(mut key, nvptx_tool_stamp_for(opts.cc_override))
+    nvptx_cache_push_text(mut key, opts.cc_override)
+    blood.digest(blood.NVPTX_CUBIN_CACHE_DOMAIN, key).hex()
 }
 
 priv fn nvptx_cache_bypassed() -> bool needs { std.os.Libc } {
@@ -764,6 +782,7 @@ pub fn emit_nvptx_cached_cubin(prog: blood.query.ClosedBundle, opts: NvptxBuildO
     if !nvptx_arch_ok(opts.gpu_arch) {
         fail EmitFault.BodyGap { item: "nvptx", reason: "unsupported GPU architecture '${opts.gpu_arch}'" }
     }
+    // cache-key: order-independent: the cache key includes the exact emitted IR byte order.
     let emitted = nvptx_emit_module(prog, opts)?
     let ptx_version = nvptx_ptx_version()?
     let bypass = nvptx_cache_bypassed()
@@ -773,16 +792,7 @@ pub fn emit_nvptx_cached_cubin(prog: blood.query.ClosedBundle, opts: NvptxBuildO
     }
     if cache_root != "" {
         let dir = "$cache_root/nvptx"
-        let h = std.hash.Blake3.derive_key("blood.emit.nvptx.cubin.v1")
-        nvptx_hash_text(mut h, emitted.ir)
-        nvptx_hash_text(mut h, opts.gpu_arch)
-        nvptx_hash_text(mut h, ptx_version)
-        nvptx_hash_text(mut h, opts.opt_flag)
-        nvptx_hash_text(mut h, if opts.symbols { "1" } else { "0" })
-        nvptx_hash_text(mut h, if emitted.all_fast_math { "1" } else { "0" })
-        nvptx_hash_text(mut h, nvptx_tool_stamp_for(opts.cc_override))
-        nvptx_hash_text(mut h, opts.cc_override)
-        let hex = std.enc.hex_32(h.finish())
+        let hex = nvptx_cubin_cache_key(emitted, opts, ptx_version)
         let cubin_path = "$dir/$hex.cubin"
         let log_path = "$dir/$hex.ptxas.log"
         let ptx_path = "$dir/$hex.ptx"
@@ -798,6 +808,7 @@ pub fn emit_nvptx_cached_cubin(prog: blood.query.ClosedBundle, opts: NvptxBuildO
         if writable {
             emit_make_dir_all(dir)?
             let compile_opts = NvptxBuildOpts { out: cubin_path.clone(), keep_ptx: true, ..opts.clone() }
+            // cache-key: order-independent: compilation consumes the emitted IR captured by the key.
             let report = nvptx_compile_emitted(emitted, compile_opts)?
             nvptx_write(log_path, report.ptxas_log)?
             nvptx_write(ptx_path, report.ptx_text)?
@@ -818,6 +829,7 @@ pub fn emit_nvptx_cached_cubin(prog: blood.query.ClosedBundle, opts: NvptxBuildO
     }
     defer std.os.unlink_quiet(temp_out)
     let compile_opts = NvptxBuildOpts { out: temp_out.clone(), ..opts.clone() }
+    // cache-key: order-independent: compilation consumes the emitted IR captured by the key.
     let report = nvptx_compile_emitted(emitted, compile_opts)?
     if !obj_receipt_regular(temp_out) {
         fail EmitFault.BodyGap { item: "nvptx", reason: "ptxas did not produce a regular non-empty cubin" }
@@ -1027,7 +1039,7 @@ priv fn nvptx_norm_path(raw: str) -> str {
     for seg in raw.split("/") {
         if seg == "" || seg == "." { continue }
         if seg == ".." && parts.len() > 0u64 && parts[parts.len() - 1u64] != ".." {
-            let _ = try parts.pop()
+            let _ = parts.pop() ?? ""
         } else if seg != ".." || !abs {
             parts.push(seg.clone())
         }

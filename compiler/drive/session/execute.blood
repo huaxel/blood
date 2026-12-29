@@ -726,7 +726,7 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
         Result.Err { error } => return cli_usage_refusal(error, fmt)
     }
     if cmd is .Build { gpu_emit, gpu_arch, .. } && !(gpu_emit is .None) && gpu_arch == "" {
-        let arches = match blood.emit.nvptx_resolve_gpu_arches("", false, false) {
+        let arches = match blood.emit.nvptx_resolve_gpu_arches("", blood.emit.NvptxArchOptions {}) {
             .Ok(value) => value,
             .Err(message) => return qv2_host_refused(HostRefusal { text: message }, fmt, 1u8),
         }
@@ -1200,7 +1200,6 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
             product.slot = .Some(slot)
             product.key = .Some(key)
         }
-
     }
     let open_ns = index_ns + blood.drive_core.advance_span(mut prof, mut phase, .Stage)
     let workers = ingest_workers()
@@ -1564,16 +1563,14 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
     // Finished host receipts are considered only after kernel discovery has had a chance to
     // invalidate products whose GPU images are linked below.
     if (build || image) && product_ok && product.slot is .Some(_) && product.key is .Some(_) {
-        if qv2_build_product_layer1_ok("${inv.db}/k2-objects", product, inv, lib, disk) {
-            if build_product_hit(mut product, mut disk, inv, root, owner, identity) is .Some(answer) {
-                warnings = move product.warnings
-                if read_stats { if policy.write_cap() is .Some(wcap) { admit_save_stats(wcap, mut disk, stat_path, stat_key, stats) } }
-                qv2_record_seal_hit(mut prof)
-                blood.drive_core.RunProfile.add_emit(mut prof, blood.drive_core.EmitProfile { artifact_hit: true })
-                blood.drive_core.RunProfile.add_receipt_stats(mut prof, 1, 0, 0)
-                blood.drive_core.advance_span(mut prof, mut phase, .Render)
-                return attach_build_doc(move answer, cmd, fmt, .Unchanged)
-            }
+        if build_product_hit(mut product, mut disk, inv, root, lib, owner, identity) is .Some(answer) {
+            warnings = move product.warnings
+            if read_stats { if policy.write_cap() is .Some(wcap) { admit_save_stats(wcap, mut disk, stat_path, stat_key, stats) } }
+            qv2_record_seal_hit(mut prof)
+            blood.drive_core.RunProfile.add_emit(mut prof, blood.drive_core.EmitProfile { artifact_hit: true })
+            blood.drive_core.RunProfile.add_receipt_stats(mut prof, 1, 0, 0)
+            blood.drive_core.advance_span(mut prof, mut phase, .Render)
+            return attach_build_doc(move answer, cmd, fmt, .Unchanged)
         }
     }
     if sites.reuse is .Some((reuse_key, _)) && policy.write_cap() is .Some(wcap) &&
