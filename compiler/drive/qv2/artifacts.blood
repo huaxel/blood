@@ -1965,7 +1965,12 @@ priv fn spirv_opt_ir(ir_dir: str, triple: str) -> Result<str, str> needs { std.o
     ]
     match spirv_run(move inline_argv, "opt") {
         Result.Ok(()) => ()
-        Result.Err(text) => return Result.Err(text),
+        Result.Err(text) => {
+            if text.contains("unknown module pass 'mergereturn'") {
+                return Result.Err("SPIR-V builds require LLVM 22 opt/llc/llvm-link (this opt lacks `mergereturn`); put LLVM 22 first on PATH")
+            }
+            return Result.Err(text)
+        }
     }
     let merged: str = try { std.sys.Fs.read_text(merged_ll)? } catch {
         std.sys.IoError { .. } => return Result.Err("cannot read merged SPIR-V IR ${merged_ll}"),
