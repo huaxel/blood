@@ -523,7 +523,10 @@ lower to one element per GPU lane (group width `N`, a power of two `<= 32`): ele
 become scalar ops on the thread's own lane, `extractelement`/`shufflevector` become subgroup
 lane reads, `insertelement` becomes a lane select, mask `bitcast`/`reduce.or`/`reduce.and`
 become a subgroup ballot, and vector loads/stores become per-lane scalar accesses; `std.simd`
-reductions and `abs`/`to_i32`/`to_f32` lower without a rewrite stage. On AMDGCN,
+reductions and `abs`/`to_i32`/`to_f32` lower without a rewrite stage. Keep `simd<T, N>`
+operations in uniform control flow across the group: lane reads and shuffles require all lanes
+of the group to be active, so calling vector helpers such as `std.gpu.st_f32x4` inside a
+per-lane branch leaves inactive lanes undefined. On AMDGCN,
 `std.gpu.wmma_f16_f32`, `std.gpu.wmma_bf16_f32`, and `std.gpu.wmma_i8_i32` lower to the
 gfx11 16x16x16 WMMA instructions (`simd<f16, 16>` / `simd<i16, 16>` / `simd<i32, 4>`
 fragments, `simd<f32, 8>` / `simd<i32, 8>` accumulators); SPIR-V builds that use WMMA fail

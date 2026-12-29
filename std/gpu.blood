@@ -2011,6 +2011,7 @@ pub fn st_half_f32(base: u64, idx: u64, val: f32) { provide { GpuDev } { GpuDev.
 pub fn st_u64(base: u64, idx: u64, val: u64) { provide { GpuDev } { GpuDev.st_u64(base, idx, val) } }
 
 /// Store four consecutive f32 values at element index `idx` in global buffer binding `base`.
+/// On SPIR-V, `val` is subgroup-distributed: call this with all lanes of the group active.
 @inline(always) @overflow(wrap) pub fn std.gpu.st_f32x4(base: u64, idx: u64, val: simd<f32, 4>) {
     let b0 = val.lane(0u64).to_bits()
     let b1 = val.lane(1u64).to_bits()

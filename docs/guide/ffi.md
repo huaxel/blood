@@ -106,8 +106,11 @@ power of two `<= 32`): element-wise ops become scalar ops on the thread's own la
 `llvm.vector.reduce.or/and` become a subgroup ballot, and vector loads/stores become per-lane
 scalar accesses. Lane-local extract/insert chains (such as `std.simd` `to_array`/`from_array`
 helpers) use the thread's own lane without a subgroup read, so `std.simd` reductions, `abs`,
-`to_i32`, and `to_f32` work without a rewrite stage. `k_rms8`, `k_absmax8`, `k_q8`, and
-`k_escape8` match CPU output bit-for-bit on lavapipe.
+`to_i32`, and `to_f32` work without a rewrite stage. Keep `simd<T, N>` operations in uniform
+control flow across the group: lane reads and shuffles require all lanes of the group to be
+active, so calling vector helpers such as `std.gpu.st_f32x4` inside a per-lane branch leaves
+inactive lanes undefined. `k_rms8`, `k_absmax8`, `k_q8`, and `k_escape8` match CPU output
+bit-for-bit on lavapipe.
 
 ## WebAssembly
 
