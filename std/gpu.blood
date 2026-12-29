@@ -1,9 +1,12 @@
-/// CUDA device intrinsics, embedded cubins, and the Linux CUDA Driver API runtime.
+/// CUDA device intrinsics, embedded cubins, and the Linux CUDA Driver API runtime, plus the
+/// portable `GpuDev` device surface used by AMDGCN and SPIR-V kernels.
 ///
-/// Device functions are declarations only here; the NVPTX backend gives their `gpu_*`
-/// intrinsics meaning. Host entry points keep all driver state in a flat process-wide mapping
-/// anchored in `std.rt.ROOT_GPU_STATE`, so repeated opens and launches do not allocate modules,
-/// contexts, or function-name caches on the Blood heap.
+/// CUDA `gpu_*` device functions are declarations only here; the NVPTX backend gives them
+/// meaning. Portable device functions delegate to `GpuDev`, which the AMDGCN and SPIR-V
+/// backends lower to their device intrinsics and shared-memory/runtime helpers. Host entry
+/// points keep all CUDA driver state in a flat process-wide mapping anchored in
+/// `std.rt.ROOT_GPU_STATE`, so repeated opens and launches do not allocate modules, contexts,
+/// or function-name caches on the Blood heap.
 namespace std.gpu;
 
 @repr(transparent)
