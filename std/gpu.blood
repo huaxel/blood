@@ -3,7 +3,9 @@
 ///
 /// CUDA `gpu_*` device functions are declarations only here; the NVPTX backend gives them
 /// meaning. Portable device functions delegate to `GpuDev`, which the AMDGCN and SPIR-V
-/// backends lower to their device intrinsics and shared-memory/runtime helpers. Host entry
+/// backends lower to their device intrinsics and shared-memory/runtime helpers. AMDGCN and
+/// SPIR-V builds emit standalone `.hsaco`/`.spv` modules for an external ROCm/HSA or Vulkan
+/// loader; the host `Launch`/`Device` runtime below is CUDA-only. Host entry
 /// points keep all CUDA driver state in a flat process-wide mapping anchored in
 /// `std.rt.ROOT_GPU_STATE`, so repeated opens and launches do not allocate modules, contexts,
 /// or function-name caches on the Blood heap.
