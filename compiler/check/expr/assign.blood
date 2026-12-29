@@ -56,7 +56,7 @@ pub fn assign(env: Env, mut s: State, r: Request, place: std.meta.Expr, value: s
         }
         AssignTarget.Element { buffer, at, .. } => v_intrinsic_vals(env, mut s, "buf_set", [buffer, at, n], [], unit, r.expr)?
         AssignTarget.GpuElem { addr, elem, shared } => {
-            let op = gpu_index_op(s.b.g.types, elem, shared, true) ?? fail missing(site(r.expr), blood.Construct.Malformed)
+            let op = gpu_index_op(s.b.g.types, elem, shared, GpuIndexAccess.Store) ?? fail missing(site(r.expr), blood.Construct.Malformed)
             v_intrinsic_vals(env, mut s, op, [addr, n], [], unit, r.expr)?
         }
     }
@@ -212,7 +212,7 @@ priv fn assign_gpu_target(env: Env, mut s: State, r: Request, base: std.meta.Exp
     if !in_gpu_device_fn(env) {
         fail reject(at, .ServiceWiring, [.Word { text: "GPU pointer indexing is only available inside a `@kernel` or `@device` function" }])
     }
-    let _ = gpu_index_op(s.b.g.types, elem, shared, true) ?? fail not_indexable(env, s, base_ty, at)?
+    let _ = gpu_index_op(s.b.g.types, elem, shared, GpuIndexAccess.Store) ?? fail not_indexable(env, s, base_ty, at)?
     let read = expr(env, mut s, child(r, base, Option.None))?
     let b = view_operand(mut s, read, base)
     if !v_expr_quiet(env, index) { v_settle_indexes(env, mut s, b)? }

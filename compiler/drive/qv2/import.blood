@@ -1431,7 +1431,7 @@ priv fn qv2_import_kernel_flag(d: ImportDecl, cand: blood.ingest.Candidate, reco
         ?? fail ImportFault.Rejected([qv2_fault(d.binding.path, "this declaration's slot form does not decode")])
     let first = sf.canon.get_cloned(0) ?? return false
     if !(blood.codec.def_tag_of(first) is .Some(.Fn)) { return false }
-    let def = try { blood.ingest.hydrate_slot_def(sf, d.binding.targets.clone())? } catch {
+    let def = try { blood.ingest.hydrate_slot_def(sf, d.binding.targets)? } catch {
         blood.drive_core.Corrupt { what, at } => fail ImportFault.Malformed("corrupt function form for ${d.binding.name}: $what at $at")
         blood.Unsupported => fail ImportFault.Malformed("unsupported function form for ${d.binding.name}")
     }

@@ -302,7 +302,7 @@ test "static report joins cubin PTX and SASS and text renderers stay live" {
     let entry = blood.emit.GpuImageEntry { pkg: "demo", arch: "sm_90a", data: gpu_cubin_fixture() }
     let emitted = blood.emit.NvptxReport {
         out: "", gpu_arch: "sm_90a", ptx_version: "92", kernels: ["foo"], functions: 1u64,
-        trap_count: 0u64, ptxas_log: "", ptx_text: ptx.clone(),
+        trap_count: 0u64, ptxas_log: "", ptx_text: ptx,
     }
     let report = build_gpu_static_report(entry, emitted, sass, "")
     assert report.kernels.len() == 1u64

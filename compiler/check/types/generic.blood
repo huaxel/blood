@@ -1108,11 +1108,14 @@ pub fn gpu_elem_intrinsic_suffix(types: blood.Types, elem: blood.TyId) -> Option
     }
 }
 
-pub fn gpu_index_op(types: blood.Types, elem: blood.TyId, shared: bool, store: bool) -> Option<str> {
+@derive(Copy)
+pub enum GpuIndexAccess { Load, Store }
+
+pub fn gpu_index_op(types: blood.Types, elem: blood.TyId, shared: bool, access: GpuIndexAccess) -> Option<str> {
     let .Some((suffix, _)) = gpu_elem_intrinsic_suffix(types, elem) else { return .None }
     let op = if shared {
-        if store { "gpu_st_s_" } else { "gpu_ld_s_" }
-    } else if store {
+        if access is .Store { "gpu_st_s_" } else { "gpu_ld_s_" }
+    } else if access is .Store {
         "gpu_st_g_"
     } else {
         "gpu_ld_g_"
@@ -1309,7 +1312,7 @@ pub fn generic_index_read(env: Env, mut s: State, r: Request, base: u32, index: 
         if !in_gpu_device_fn(env) {
             fail reject(at, .ServiceWiring, [.Word { text: "GPU pointer indexing is only available inside a `@kernel` or `@device` function" }])
         }
-        let op = gpu_index_op(s.b.g.types, elem, shared, false) ?? fail not_indexable(env, s, base_ty, at)?
+        let op = gpu_index_op(s.b.g.types, elem, shared, GpuIndexAccess.Load) ?? fail not_indexable(env, s, base_ty, at)?
         let addr = gpu_index_address(env, mut s, r, base, index, elem, shared)?
         return v_intrinsic_vals(env, mut s, op, [addr], [], elem, r.expr)?
     }

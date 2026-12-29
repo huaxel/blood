@@ -373,7 +373,7 @@ test "NVPTX trap counts include calls but not the intrinsic declaration" {
         regs: [no_rc],
         slots: [],
         blocks: [
-            BlockOwnership { dead_on_entry: [], entry: [], insts: [no_io.clone()] },
+            BlockOwnership { dead_on_entry: [], entry: [], insts: [no_io] },
             BlockOwnership { dead_on_entry: [], entry: [], insts: [] },
             BlockOwnership { dead_on_entry: [], entry: [], insts: [] },
         ],
