@@ -125,3 +125,27 @@ test "gpu_simd_lower emits AMDGCN lane reads and ballot" {
     assert out.contains("llvm.amdgcn.ballot.i64")
     assert out.contains("llvm.amdgcn.ds.bpermute")
 }
+
+
+test "gpu_simd_lower rejects non-inlined vector calls instead of passing them through" {
+    let ir = "define void @k() {\nentry:\n  %r = call <8 x float> @external(<8 x float> %v)\n  ret void\n}\n"
+    let got = try {
+        let _ = gpu_simd_lower(ir, LlvmTarget.Spirv64Vulkan)?
+        "ok"
+    } catch {
+        GpuSimdError { reason } => reason,
+    }
+    assert got.contains("call to non-inlined vector function")
+}
+
+
+test "gpu_simd_lower rejects vector element types with address spaces" {
+    let ir = "define void @k(ptr %p) {\nentry:\n  %v = load <4 x ptr addrspace(1)>, ptr %p, align 32\n  ret void\n}\n"
+    let got = try {
+        let _ = gpu_simd_lower(ir, LlvmTarget.Spirv64Vulkan)?
+        "ok"
+    } catch {
+        GpuSimdError { reason } => reason,
+    }
+    assert got.contains("unsupported vector element type ptr addrspace(1)")
+}
