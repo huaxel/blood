@@ -436,6 +436,19 @@ test "NVPTX rejects duplicate kernel symbols" {
     assert nvptx_gap(m) == "duplicate NVPTX kernel symbol: duplicate"
 }
 
+test "NVPTX rejects mixed fast_math and strict kernels in one module" {
+    let fast = nvptx_kernel_fn(0, "fast_k")
+    fast.kernel = .Some(BirKernel { sym: "fast_k", fast_math: true })
+    let strict = nvptx_kernel_fn(1, "strict_k")
+    let m = nvptx_module([.Unit], [fast, strict])
+    assert nvptx_gap(m) == "NVPTX module mixes fast_math and strict @kernel functions; place them in separate packages"
+
+    let fast2 = nvptx_kernel_fn(0, "fast_only")
+    fast2.kernel = .Some(BirKernel { sym: "fast_only", fast_math: true })
+    let emitted = nvptx_emit(nvptx_module([.Unit], [fast2]))?
+    assert emitted.all_fast_math
+}
+
 test "NVPTX rejects modules without kernels and mismatched ownership frames" {
     let f = nvptx_unit_fn(0)
     let m = nvptx_module([.Unit], [f])

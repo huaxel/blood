@@ -151,6 +151,27 @@ test "GPU pprof uses launch time and byte values with a leaf first stack" {
     assert gpu_trace_to_pprof(report, []).duration_nanos == 0i64
 }
 
+test "GPU pprof splits samples across streams devices and launch shapes" {
+    let events = [
+        GpuTraceEvent { kind: .Kernel, name: "alpha", device: 0u32, stream: 1u64, start_ns: 0u64, duration_ns: 40u64, grid: [4u32, 1u32, 1u32], block: [128u32, 1u32, 1u32] },
+        GpuTraceEvent { kind: .Kernel, name: "alpha", device: 0u32, stream: 1u64, start_ns: 50u64, duration_ns: 60u64, grid: [4u32, 1u32, 1u32], block: [128u32, 1u32, 1u32] },
+        GpuTraceEvent { kind: .Kernel, name: "alpha", device: 0u32, stream: 2u64, start_ns: 10u64, duration_ns: 80u64, grid: [4u32, 1u32, 1u32], block: [128u32, 1u32, 1u32] },
+        GpuTraceEvent { kind: .Kernel, name: "alpha", device: 1u32, stream: 1u64, start_ns: 20u64, duration_ns: 30u64, grid: [8u32, 1u32, 1u32], block: [128u32, 1u32, 1u32] },
+        GpuTraceEvent { kind: .Kernel, name: "beta", device: 0u32, stream: 1u64, start_ns: 0u64, duration_ns: 999u64 },
+    ]
+    let report = summarize_gpu_trace(gpu_test_meta(), events, "alpha")
+    let profile = gpu_trace_to_pprof(report, events)
+    assert profile.samples.len() == 3u64
+    assert profile.samples[0u64].values == [2i64, 100i64, 0i64]
+    assert profile.samples[0u64].labels[1u64].num == 1i64
+    assert profile.samples[0u64].labels[0u64].str_val.ends_with("#0")
+    assert profile.samples[1u64].values == [1i64, 80i64, 0i64]
+    assert profile.samples[1u64].labels[1u64].num == 2i64
+    assert profile.samples[2u64].values == [1i64, 30i64, 0i64]
+    assert profile.samples[2u64].labels[0u64].str_val.ends_with("#1")
+    assert profile.samples[2u64].labels[2u64].str_val == "8,1,1"
+}
+
 test "GPU folded export is deterministic and weighted in nanoseconds" {
     let folded = gpu_trace_to_folded(gpu_test_report())
     assert folded == "[gpu:kernel] sm_90a;[gpu] alpha 100\n[gpu:memcpy] sm_90a;[gpu] h2d 50\n"

@@ -174,11 +174,12 @@ pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmit
 
     let roots: Vec<u64> = Vec.new()
     let all_fast_math = true
+    let any_fast_math = false
     let kernel_names: Set<str> = Set.new()
     for fi in 0..m.functions.len() {
         let f = m.functions[fi].function
         if f.kernel is Option.Some(k) {
-            if !k.fast_math { all_fast_math = false }
+            if k.fast_math { any_fast_math = true } else { all_fast_math = false }
             if !kernel_names.insert(k.sym.clone()) {
                 fail BodyGap { reason: "duplicate NVPTX kernel symbol: ${k.sym}" }
             }
@@ -189,6 +190,9 @@ pub fn emit_nvptx_module(m: BirModule, frames: Vec<FnOwnership>, opts: NvptxEmit
         }
     }
     if roots.len() == 0u64 { fail BodyGap { reason: "NVPTX module has no @kernel functions" } }
+    if any_fast_math && !all_fast_math {
+        fail BodyGap { reason: "NVPTX module mixes fast_math and strict @kernel functions; place them in separate packages" }
+    }
 
     // Breadth-first discovery keeps function and constant emission in module discovery order.
     let fn_seen: Vec<bool> = Vec.filled(m.functions.len(), false)
