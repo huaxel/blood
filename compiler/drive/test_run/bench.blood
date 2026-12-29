@@ -33,7 +33,6 @@ priv struct BenchSelection {
     priv has_ffi: bool = false
 }
 
-@derive(Copy)
 priv struct BenchK2Types {
     priv bencher_lin: blood.ingest.Lineage
     priv bencher_def: blood.Hash
@@ -605,7 +604,6 @@ pub fn dispatch_bench_v2(inv: CliInvocation, identity: blood.emit.BinaryIdentity
         CheckoutRootMismatch { text, .. } => cli_usage_refusal(text, inv.format)
         blood.drive_core.BackingRefused { dir, .. } => qv2_b2b_host_fault("$dir: backing refused", inv.format)
         blood.drive_core.IoFailed { path, code } => qv2_b2b_host_fault(blood.drive_core.io_code_text(path, code), inv.format)
-        blood.drive_core.Corrupt { what, at } => qv2_b2b_host_fault("corrupt $what at $at", inv.format)
     }
 }
 
@@ -698,7 +696,7 @@ priv fn bench_print_gpu_telemetry() needs { std.os.Libc } {
         }
     }
 }
-fn exec_bench_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, blood.drive_core.Corrupt } {
+fn exec_bench_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused } {
     let fmt = inv.format
     let .Bench { req } = inv.cmd.clone() else {
         return blood.diag.Rendered { text: "error: not a bench request\n", code: 2u8 }
@@ -750,9 +748,17 @@ fn exec_bench_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: blo
     let has_gpu = for p in picks { if p.is_gpu { break true } } else { false }
     let has_gpu_or_ffi = has_gpu || has_ffi
     let cfg = blood.runner.bench_config_from_opts(opts)
-    let src = match blood.runner.bench_driver_source_picks(picks, cfg, opts.hw) {
-        .Ok(value) => value
-        .Err(error) => return render_bench_error("invalid_benchmark", error, fmt)
+    let src = if has_gpu {
+        match blood.runner.bench_driver_source_picks(picks, cfg, opts.hw) {
+            .Ok(value) => value
+            .Err(error) => return render_bench_error("invalid_benchmark", error, fmt)
+        }
+    } else {
+        let names: Vec<str> = [p.name.clone() for p in picks]
+        match blood.runner.bench_driver_source(names, cfg, opts.hw) {
+            .Ok(value) => value
+            .Err(error) => return render_bench_error("invalid_benchmark", error, fmt)
+        }
     }
     let disk = blood.drive_core.system_disk()
     let need = blood.Cap.Env.bit() | blood.Cap.Stdio.bit()

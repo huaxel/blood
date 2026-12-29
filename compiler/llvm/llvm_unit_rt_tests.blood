@@ -1797,4 +1797,3 @@ test "spirv_add_selection_merges inserts merge for three chained early returns" 
     let one = "define void @k() {\nentry:\n  %c = icmp eq i32 0, 1\n  br i1 %c, label %t0, label %exit\nt0:\n  br label %ret\nexit:\n  br label %ret\nret:\n  ret void\n}\n"
     assert !spirv_add_selection_merges(one).contains("call void @llvm.spv.selection.merge")
 }
-

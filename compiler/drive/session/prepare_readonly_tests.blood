@@ -137,7 +137,6 @@ fn b2b_bench(root: str, inv: CliInvocation, id: blood.emit.BinaryIdentity) -> bl
     try { exec_bench_v2(inv, root.clone(), mut lib, id, mut prof)? } catch {
         blood.drive_core.IoFailed { path, code } => b2b_fault(blood.drive_core.IoFailed { path, code })
         blood.drive_core.BackingRefused { dir, .. } => blood.diag.Rendered { text: "error: $dir: backing refused\n", code: 2u8 }
-        blood.drive_core.Corrupt { what, at } => blood.diag.Rendered { text: "error: corrupt $what at $at\n", code: 2u8 }
     }
 }
 
