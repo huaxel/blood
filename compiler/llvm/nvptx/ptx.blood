@@ -1,0 +1,168 @@
+/// NVPTX inline-assembly emission.
+namespace compiler;
+
+priv fn ptx_scalar_ty(m: BirModule, ty: u32) -> Option<str> {
+    if ty.to_u64() >= m.types.len() { return .None }
+    match m.types[ty.to_u64()] {
+        BirTypeNode.Scalar { scalar } => .Some(llvm_scalar(scalar)),
+        _ => .None,
+    }
+}
+
+priv fn ptx_signed_imm(scalar: BirScalar, imm: u64) -> i64 {
+    match scalar {
+        .I8 => {
+            let v = imm & 255u64
+            if (v & 128u64) != 0u64 { v.to_i64() - 256 } else { v.to_i64() }
+        }
+        .I16 => {
+            let v = imm & 65535u64
+            if (v & 32768u64) != 0u64 { v.to_i64() - 65536 } else { v.to_i64() }
+        }
+        .I32 => {
+            let v = imm & 4294967295u64
+            if (v & 2147483648u64) != 0u64 { v.to_i64() - 4294967296 } else { v.to_i64() }
+        }
+        _ => imm.to_i64(),
+    }
+}
+
+priv fn ptx_unsigned_imm(scalar: BirScalar, imm: u64) -> u64 {
+    match scalar {
+        .U8 => imm & 255u64,
+        .U16 => imm & 65535u64,
+        .U32 => imm & 4294967295u64,
+        _ => imm,
+    }
+}
+
+priv fn push_ptx_asm_call(
+    mut e: Emit,
+    fe: FnEmitter,
+    sp: PtxSpec,
+    ops: str,
+    prefix: str,
+    ret_ty: str,
+) {
+    e.out.push(prefix)
+    if ret_ty.len() != 0u64 { e.out.push(ret_ty); e.out.push(" ") }
+    e.out.push("asm ")
+    if sp.sideeffect { e.out.push("sideeffect ") }
+    e.out.push("\"")
+    push_llvm_str_bytes(mut e.out, sp.asm_text)
+    e.out.push("\", \"")
+    push_llvm_str_bytes(mut e.out, sp.constraints)
+    e.out.push("\"(")
+    e.out.push(ops)
+    e.out.push(")")
+    if sp.convergent { e.out.push(" convergent") }
+    e.out.push("\n")
+}
+
+pub fn emit_ptx_op(
+    mut e: Emit,
+    mut fe: FnEmitter,
+    m: BirModule,
+    c: FnCtx,
+    dst: Option<u32>,
+    args: Vec<u32>,
+    spec: str,
+    imm_mask: u64,
+    imms: Vec<u64>,
+) fails { BodyGap } {
+    let sp = ptx_spec_decode(spec) ?? fail BodyGap { reason: "invalid PTX specification" }
+    let pc = match parse_ptx_constraints(sp.constraints) {
+        .Ok(value) => value,
+        .Err(_) => fail BodyGap { reason: "invalid PTX constraints" },
+    }
+
+    if sp.asm_text == PTX_SMEM_BASE_SENTINEL {
+        let d = dst ?? fail BodyGap { reason: "PTX shared-memory base requires a destination" }
+        if pc.outputs.len() != 1u64 || pc.inputs.len() != 0u64 || pc.clobber_memory || args.len() != 0u64 || imm_mask != 0u64 {
+            fail BodyGap { reason: "PTX shared-memory base requires one =r output and no inputs" }
+        }
+        let dty = ptx_scalar_ty(m, body_reg_ty(c, d)) ?? ""
+        if dty != "i32" {
+            fail BodyGap { reason: "PTX shared-memory base destination must be 32-bit integer" }
+        }
+        fe.uses_dyn_smem = true
+        e.out.push("  ")
+        e.out.push(reg_ssa(fe, d))
+        e.out.push(" = ptrtoint ptr addrspace(3) @__blood_dyn_smem to i32\n")
+        return
+    }
+
+    if args.len() != pc.inputs.len() || (imm_mask != 0u64 && imms.len() != args.len()) {
+        fail BodyGap { reason: "PTX input count mismatch" }
+    }
+    let ops: str = ""
+    for i in 0..args.len() {
+        let ty = body_reg_ty(c, args[i])
+        let llvm_ty = ptx_scalar_ty(m, ty) ?? fail BodyGap { reason: "PTX operand is not scalar" }
+        let scalar = body_scalar(m, ty)
+        if i != 0u64 { ops.push(", ") }
+        ops.push(llvm_ty)
+        ops.push(" ")
+        if (imm_mask & (1u64 << i)) != 0u64 {
+            if is_signed_int(scalar) {
+                ops.push("${ptx_signed_imm(scalar, imms[i])}")
+            } else {
+                ops.push_u64(ptx_unsigned_imm(scalar, imms[i]))
+            }
+        } else {
+            ops.push(reg_ssa(fe, args[i]))
+        }
+    }
+
+    if pc.outputs.len() == 0u64 {
+        push_ptx_asm_call(mut e, fe, sp, ops, "  call void ", "")
+        return
+    }
+
+    let d = dst ?? fail BodyGap { reason: "PTX output requires a destination" }
+    let dty = body_reg_ty(c, d)
+    if pc.outputs.len() == 1u64 {
+        let ret_ty = ptx_scalar_ty(m, dty) ?? fail BodyGap { reason: "PTX output is not scalar" }
+        let prefix: str = "  "
+        prefix.push(reg_ssa(fe, d))
+        prefix.push(" = call ")
+        push_ptx_asm_call(mut e, fe, sp, ops, prefix, ret_ty)
+        return
+    }
+
+    let items = match m.types[dty.to_u64()] {
+        BirTypeNode.Tuple { items } => items,
+        _ => fail BodyGap { reason: "multi-output PTX destination is not a tuple" },
+    }
+    if items.len() != pc.outputs.len() { fail BodyGap { reason: "PTX output tuple size mismatch" } }
+
+    let ret_ty: str = "{ "
+    for k in 0..items.len() {
+        if k != 0u64 { ret_ty.push(", ") }
+        let item_ty = ptx_scalar_ty(m, items[k]) ?? fail BodyGap { reason: "PTX tuple output is not scalar" }
+        ret_ty.push(item_ty)
+    }
+    ret_ty.push(" }")
+
+    let n = fresh_tmp(mut fe)
+    push_ptx_asm_call(mut e, fe, sp, ops, "  %ptx_${n} = call ", ret_ty)
+    let dead = reg_dead(fe, d)
+    for k in 0..items.len() {
+        let value: str = "%ptx_${n}_${k}"
+        e.out.push("  ")
+        e.out.push(value)
+        e.out.push(" = extractvalue ")
+        e.out.push(ret_ty)
+        e.out.push(" %ptx_")
+        e.out.push_u64(n)
+        e.out.push(", ")
+        e.out.push_u64(k)
+        e.out.push("\n")
+        if !dead {
+            let item_ty = ptx_scalar_ty(m, items[k]) ?? fail BodyGap { reason: "PTX tuple output is not scalar" }
+            let ptr = field_gep(mut e.out, fe, m, mut e.memo, dty, k, "%ptx_f_${n}_${k}", ir_id("%areg_", d.to_u64()))
+            let align = type_size_align(m, mut e.memo.abi, items[k]).align
+            push_ir_store(mut e.out, fe, item_ty, value, ptr, align)
+        }
+    }
+}

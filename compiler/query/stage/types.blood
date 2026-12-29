@@ -347,6 +347,21 @@ priv fn qt_types_start<R: blood_core.Reads + FrontReads>(mut ctx: R, mut v: Sigs
             fault => fail fault
         }
     }
+    if v.env.sig_view(own_row.to_u64()).node is .Fn { intrinsic: .Some(op), .. } && compiler.is_ptx_intrinsic_name(op) {
+        let ptx_ok = match own_meta {
+            .Some(pkg) => !(pkg.trust is blood.PackageTrust.User) || (pkg.allow_ffi && !pkg.is_external),
+            .None => false,
+        }
+        if !ptx_ok {
+            let who = display_name(name)
+            let diag = blood.Diag {
+                site: blood.Site.Whole,
+                code: blood.Code.ServiceWiring,
+                args: [blood.DiagArg.Word { text: "`${who}` declares `@ptx`, which requires a local package declaring `ffi`" }],
+            }
+            return .Done(qt_outputs(qt_rejected(mut ctx, QtClosure {}, who, [diag])?, []))
+        }
+    }
     let declaration = qt_declaration(v.env.sig_view(own_row.to_u64()))
     // Annotated @intrinsic params decode in the body zone (and a malformed .Open owner uses zero
     // slots), so probe every intrinsic with parameters before skipping Check.

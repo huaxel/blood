@@ -724,32 +724,47 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
     let db = inv.db.clone()
     let branch = inv.branch.clone()
     // An IR seed needs a valid target and SDK, but never asks the host linker for an image.
-    if cmd is .Build { kind, out, emit_header, emit_ir, .. } {
+    // NVPTX uses the physical 64-bit little-endian host only as BIR's layout carrier; it performs
+    // no host link, SDK lookup, dev-image selection, or finished-host-product cache access.
+    if cmd is .Build { kind, out, emit_header, emit_ir, gpu_emit, gpu_arch, .. } {
         let triple = qv2_target_triple(cmd)
-        // Refuse an invalid output path or target before build-product reuse or compilation.
-        let refusal = if emit_ir {
-            blood.drive_core.apple_target_refusal(triple)
-        } else if qv2_build_output_dir_refusal(out) is .Some(why) {
-            Option<str>.Some(why)
-        } else if emit_header is Option.Some(hp) && qv2_header_output_collision(out, hp) {
-            Option<str>.Some { value: QV2_HEADER_OUTPUT_COLLISION_MSG }
-        } else {
-            qv2_link_refusal(kind, triple, emit_header)
-        }
-        if refusal is .Some(why) {
-            return qv2_host_refused(HostRefusal { text: why }, fmt, 1u8)
-        }
-        let pt = match (try blood.drive_core.Target.parse(triple)) {
-            .Ok(parsed) => parsed
-            .Err(blood.drive_core.TargetInvalid.Unrecognized { text }) => {
-                return qv2_host_refused(HostRefusal { text: blood.drive_core.unrecognized_target_message(text) }, fmt, 1u8)
+        if !(gpu_emit is .None) {
+            let host_arch = blood.drive_core.physical_host_target().arch()
+            if !(host_arch is compiler.TargetArch.X86_64 | compiler.TargetArch.Aarch64) {
+                return qv2_host_refused(HostRefusal { text: "--emit=ptx|cubin requires a 64-bit little-endian x86_64 or aarch64 host" }, fmt, 1u8)
             }
-        }
-        if blood.drive_core.link_is_apple_app(pt) && blood.drive_core.apple_sdk_path(pt) is Option.None {
-            return qv2_host_refused(HostRefusal { text: blood.drive_core.apple_sdk_missing_message(pt) }, fmt, 1u8)
-        }
-        if !emit_ir && pt.is_android() && blood.drive_core.env_text("BLOOD_CC") == "" && blood.drive_core.android_ndk_clang() is Option.None {
-            return qv2_host_refused(HostRefusal { text: blood.drive_core.android_ndk_missing_message() }, fmt, 1u8)
+            if out.trim() == "" || !blood.emit.nvptx_arch_ok(gpu_arch) {
+                return qv2_host_refused(HostRefusal { text: "--emit=ptx|cubin requires -o OUT and a supported --gpu-arch" }, fmt, 1u8)
+            }
+            if qv2_build_output_dir_refusal(out) is .Some(why) {
+                return qv2_host_refused(HostRefusal { text: why }, fmt, 1u8)
+            }
+        } else {
+            // Refuse a header that aliases the library before any store or receipt work can run.
+            let refusal = if emit_ir {
+                blood.drive_core.apple_target_refusal(triple)
+            } else if qv2_build_output_dir_refusal(out) is .Some(why) {
+                Option<str>.Some(why)
+            } else if emit_header is Option.Some(hp) && qv2_header_output_collision(out, hp) {
+                Option<str>.Some { value: QV2_HEADER_OUTPUT_COLLISION_MSG }
+            } else {
+                qv2_link_refusal(kind, triple, emit_header)
+            }
+            if refusal is .Some(why) {
+                return qv2_host_refused(HostRefusal { text: why }, fmt, 1u8)
+            }
+            let pt = match (try blood.drive_core.Target.parse(triple)) {
+                .Ok(parsed) => parsed
+                .Err(blood.drive_core.TargetInvalid.Unrecognized { text }) => {
+                    return qv2_host_refused(HostRefusal { text: blood.drive_core.unrecognized_target_message(text) }, fmt, 1u8)
+                }
+            }
+            if blood.drive_core.link_is_apple_app(pt) && blood.drive_core.apple_sdk_path(pt) is Option.None {
+                return qv2_host_refused(HostRefusal { text: blood.drive_core.apple_sdk_missing_message(pt) }, fmt, 1u8)
+            }
+            if !emit_ir && pt.is_android() && blood.drive_core.env_text("BLOOD_CC") == "" && blood.drive_core.android_ndk_clang() is Option.None {
+                return qv2_host_refused(HostRefusal { text: blood.drive_core.android_ndk_missing_message() }, fmt, 1u8)
+            }
         }
     }
     match cmd {
@@ -793,9 +808,9 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
     // tests (`LoadPurpose.Ordinary`, including on a `.Compiler` root), route
     // the build onto the private `k2-cache/build` cursor instead of repeating
     // `LayoutChanged`.
-    let product_ok = cmd is .Build { kind, emit_ir: false, state_type: .None, .. } &&
+    let product_ok = cmd is .Build { kind, emit_ir: false, state_type: .None, gpu_emit: .None, .. } &&
         build_product_kind_ok(kind)
-    let build = cmd is .Build { emit_ir: false, .. } && request.mode is .Incremental && !image
+    let build = cmd is .Build { emit_ir: false, gpu_emit: .None, .. } && request.mode is .Incremental && !image
     let cache_root = k2_cache_dir(db)
     let script_default_ns = opts.script_source is .Some(s) && s.default_ns != ""
     // Accepted workspace seals, catalogs and presentation pages stay under `cache_root` (domain-
@@ -1947,6 +1962,10 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
             .Ok(.Ir(report)) => {
                 warnings = move product.warnings
                 return qv2_emit_ir(report, fmt)
+            }
+            .Ok(.Nvptx(report)) => {
+                warnings = move product.warnings
+                return qv2_emit_nvptx(report, fmt)
             }
             .Ok(.Built { text }) => {
                 observed_cc = std.mem.take(mut product.observed_cc)

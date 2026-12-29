@@ -1,0 +1,155 @@
+/// Encoded NVPTX64 inline-assembly specifications and constraint validation.
+namespace compiler;
+
+pub const PTX_INTRINSIC_PREFIX: str = "ptx_"
+pub const PTX_SMEM_BASE_SENTINEL: str = "__blood_smem_base"
+pub const PTX_FLAG_SIDEEFFECT: u8 = 1u8
+pub const PTX_FLAG_CONVERGENT: u8 = 2u8
+pub const PTX_MAX_OUTPUTS: u64 = 16u64
+pub const PTX_MAX_INPUTS: u64 = 32u64
+
+@derive(Eq, Copy)
+pub enum PtxReg {
+    R,   // "r": u32 | i32
+    L,   // "l": u64 | i64
+    F,   // "f": f32
+    D,   // "d": f64
+    H,   // "h": u16 | i16 | f16
+    Imm, // "n": compile-time integer immediate (input only; u8/u16/u32/u64/i8/i16/i32/i64)
+}
+
+@derive(Eq)
+pub struct PtxSpec {
+    pub asm_text: str,
+    pub constraints: str,
+    pub sideeffect: bool,
+    pub convergent: bool,
+}
+
+@derive(Eq)
+pub struct PtxConstraints {
+    pub outputs: Vec<PtxReg>,
+    pub inputs: Vec<PtxReg>,
+    pub clobber_memory: bool,
+}
+
+pub fn is_ptx_intrinsic_name(name: str) -> bool {
+    name.starts_with(PTX_INTRINSIC_PREFIX)
+}
+
+pub fn ptx_spec_encode(spec: PtxSpec) -> str {
+    let flags: u8 = (if spec.sideeffect { PTX_FLAG_SIDEEFFECT } else { 0u8 })
+        | (if spec.convergent { PTX_FLAG_CONVERGENT } else { 0u8 })
+    let raw: std.bytes.Bytes = std.bytes.Bytes.with_capacity(9u64 + spec.asm_text.len + spec.constraints.len)
+    raw.push_byte(flags)
+    raw.push_u32_le(spec.asm_text.len.to_u32())
+    raw.push_str(spec.asm_text)
+    raw.push_u32_le(spec.constraints.len.to_u32())
+    raw.push_str(spec.constraints)
+    let out: str = PTX_INTRINSIC_PREFIX
+    out.push(std.enc.hex_str(raw.view_of()))
+    out
+}
+
+priv fn ptx_read_u32_le(bytes: Vec<u8>, at: u64) -> u64 {
+    bytes[at].to_u64()
+        | (bytes[at + 1u64].to_u64() << 8u64)
+        | (bytes[at + 2u64].to_u64() << 16u64)
+        | (bytes[at + 3u64].to_u64() << 24u64)
+}
+
+pub fn ptx_spec_decode(name: str) -> Option<PtxSpec> {
+    if !is_ptx_intrinsic_name(name) { return .None }
+    let hex = name[PTX_INTRINSIC_PREFIX.len()..]
+    if (hex.len & 1u64) != 0u64 || !std.enc.is_lower_hex(hex) { return .None }
+    let raw = (try std.enc.hex_decode_vec(hex)).ok() ?? return .None
+    if raw.len() < 5u64 { return .None }
+    let flags = raw[0]
+    if (flags & 3u8) != flags { return .None }
+    let asm_len = ptx_read_u32_le(raw, 1u64)
+    if asm_len == 0u64 || asm_len > 16384u64 { return .None }
+    let asm_end = 5u64 + asm_len
+    if asm_end > raw.len() || raw.len() - asm_end < 4u64 { return .None }
+    let cons_len = ptx_read_u32_le(raw, asm_end)
+    if cons_len > 1024u64 { return .None }
+    let cons_start = asm_end + 4u64
+    if cons_len != raw.len() - cons_start { return .None }
+    let asm_text = (try std.text.from_utf8_slice(raw[5u64..asm_end])).ok() ?? return .None
+    let constraints = (try std.text.from_utf8_slice(raw[cons_start..])).ok() ?? return .None
+    .Some(PtxSpec {
+        asm_text,
+        constraints,
+        sideeffect: (flags & PTX_FLAG_SIDEEFFECT) != 0u8,
+        convergent: (flags & PTX_FLAG_CONVERGENT) != 0u8,
+    })
+}
+
+priv fn ptx_constraint_reg(b: u8, allow_imm: bool) -> Option<PtxReg> {
+    match b {
+        'r' => .Some(.R)
+        'l' => .Some(.L)
+        'f' => .Some(.F)
+        'd' => .Some(.D)
+        'h' => .Some(.H)
+        'n' => if allow_imm { .Some(.Imm) } else { .None }
+        _ => .None
+    }
+}
+
+pub fn parse_ptx_constraints(cons: str) -> Result<PtxConstraints, str> {
+    let outputs: Vec<PtxReg> = Vec.new()
+    let inputs: Vec<PtxReg> = Vec.new()
+    let clobber_memory = false
+    if cons.len == 0u64 {
+        return .Ok(PtxConstraints { outputs, inputs, clobber_memory })
+    }
+    let phase: u8 = 0u8
+    for token in cons.split(",") {
+        if token == "~{memory}" {
+            if clobber_memory { return .Err("duplicate ~{memory} clobber") }
+            clobber_memory = true
+            phase = 2u8
+            continue
+        }
+        if phase == 2u8 { return .Err("constraint after ~{memory} clobber") }
+        if token.len == 2u64 && token.byte(0u64) == '=' {
+            if phase != 0u8 { return .Err("output constraint after input") }
+            let reg = ptx_constraint_reg(token.byte(1u64), false) ?? return .Err("unknown output constraint")
+            if outputs.len() == PTX_MAX_OUTPUTS { return .Err("too many PTX outputs") }
+            outputs.push(reg)
+        } else {
+            if token.len != 1u64 { return .Err("unknown PTX constraint") }
+            let reg = ptx_constraint_reg(token.byte(0u64), true) ?? return .Err("unknown input constraint")
+            if inputs.len() == PTX_MAX_INPUTS { return .Err("too many PTX inputs") }
+            phase = 1u8
+            inputs.push(reg)
+        }
+    }
+    .Ok(PtxConstraints { outputs, inputs, clobber_memory })
+}
+
+pub fn ptx_kernel_sym_ok(sym: str) -> bool {
+    if sym.len == 0u64 || sym.len > 255u64 { return false }
+    let first = sym.byte(0u64)
+    if !((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_') {
+        return false
+    }
+    for i in 1u64..sym.len {
+        let b = sym.byte(i)
+        if !((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_') {
+            return false
+        }
+    }
+    true
+}
+
+pub fn ptx_reg_matches_scalar(reg: PtxReg, sc: BirScalar) -> bool {
+    match reg {
+        .R => sc is .U32 || sc is .I32
+        .L => sc is .U64 || sc is .I64
+        .F => sc is .F32
+        .D => sc is .F64
+        .H => sc is .U16 || sc is .I16 || sc is .F16
+        .Imm => is_int(sc)
+    }
+}

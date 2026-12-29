@@ -698,6 +698,14 @@ pub fn reads_by_value(m: BirModule, ty: u32) -> bool {
 @derive(bind.Pack, Copy)
 pub struct BirBudget { max_buffer_copies: Option<u64>, max_heap_allocs: Option<u64>, max_steps: Option<u64>, runtime: bool = false }
 
+@derive(Eq, Hash, bind.Pack)
+pub struct BirKernel {
+    pub sym: str,
+    pub max_threads: u32 = 0u32,
+    pub min_blocks: u32 = 0u32,
+    pub cluster: u32 = 0u32,
+}
+
 @derive(bind.Pack, Copy, compiler.BirIds)
 pub struct BirBranchWeights { @compiler.BirIds(role: "plain") then_ppm: u32, @compiler.BirIds(role: "plain") else_ppm: u32 }
 
@@ -908,6 +916,8 @@ pub struct BirFunction {
     target_features: u16 = 0u16,
     /// Typed fork-cleanup protocol role; kept trailing so `counted` stays field 0.
     pub fork_role: ForkRole = ForkRole.Ordinary,
+    /// `@kernel("sym", max_threads:, min_blocks:, cluster:)`: NVPTX64 entry metadata.
+    pub kernel: Option<BirKernel> = Option<BirKernel>.None,
 }
 
 pub struct BirFunctionEntry { def: u32, function: BirFunction }

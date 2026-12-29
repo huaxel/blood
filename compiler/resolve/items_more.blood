@@ -65,6 +65,66 @@ priv fn item_export_signal_safe(c: Ctx, a: blood.SurfaceAttr) -> bool fails { bl
     }
 }
 
+/// `@kernel("sym", max_threads:, min_blocks:, cluster:)` on a top-level NVPTX64 entry.
+priv fn item_kernel(c: Ctx, a: blood.SurfaceAttr, policy: ExportPolicy) -> compiler.BirKernel fails { blood.Rejected, blood.Unsupported } {
+    if policy is ExportPolicy.Forbidden {
+        fail word_reject(blood.Code.Syntax, a.span, "@kernel is only allowed on top-level functions")
+    }
+    if a.args.len() == 0 || a.args[0].key != "" {
+        fail word_reject(blood.Code.Syntax, a.span, "@kernel requires a positional string literal symbol followed by optional keyed limits")
+    }
+    if a.args[0].value.index() >= c.s.exprs.len() { fail gap(a.span, blood.Feature.Construct { what: blood.Construct.Malformed }) }
+    let sym: str = match c.s.exprs[a.args[0].value.index()].kind {
+        .Lit { spelling } if blood.is_string_literal(spelling) => attr_text(spelling, a.span)?,
+        _ => fail word_reject(blood.Code.Syntax, a.span, "@kernel symbol must be a string literal"),
+    }
+    if !compiler.ptx_kernel_sym_ok(sym) {
+        fail word_reject(blood.Code.Syntax, a.span, "invalid @kernel symbol `$sym`: expected an ASCII PTX identifier of at most 255 bytes")
+    }
+    let max_threads: u64 = 0
+    let min_blocks: u64 = 0
+    let cluster: u64 = 0
+    let max_threads_span: Option<blood.TextSpan> = Option.None
+    let min_blocks_span: Option<blood.TextSpan> = Option.None
+    let cluster_span: Option<blood.TextSpan> = Option.None
+    for i: u64 in 1..a.args.len() {
+        let arg = a.args[i]
+        if blood.Ordinal.index(arg.value) >= c.s.exprs.len() { fail gap(a.span, blood.Feature.Construct { what: blood.Construct.Malformed }) }
+        let at = c.s.exprs[blood.Ordinal.index(arg.value)].span
+        let key = arg.key.clone()
+        if key == "" {
+            fail word_reject(blood.Code.Syntax, at, "@kernel limits use `key: value` arguments after the symbol")
+        }
+        let n = item_attr_u64_lit(
+            c, arg.value, at,
+            "`$key` in @kernel expects an unsigned decimal integer literal",
+            "`$key` in @kernel exceeds the maximum u64 value",
+        )?
+        match key {
+            "max_threads" => {
+                if max_threads_span is Option.Some(prev) { fail dup_reject_at(at, prev, "duplicate `max_threads` key in @kernel; state it once") }
+                if n != 0 && n > 1024 { fail word_reject(blood.Code.UnsupportedType, at, "@kernel(max_threads:) expects 0 or 1..=1024") }
+                max_threads = n
+                max_threads_span = Option.Some(at)
+            }
+            "min_blocks" => {
+                if min_blocks_span is Option.Some(prev) { fail dup_reject_at(at, prev, "duplicate `min_blocks` key in @kernel; state it once") }
+                if n != 0 && n > 32 { fail word_reject(blood.Code.UnsupportedType, at, "@kernel(min_blocks:) expects 0 or 1..=32") }
+                min_blocks = n
+                min_blocks_span = Option.Some(at)
+            }
+            "cluster" => {
+                if cluster_span is Option.Some(prev) { fail dup_reject_at(at, prev, "duplicate `cluster` key in @kernel; state it once") }
+                if n != 0 && n > 16 { fail word_reject(blood.Code.UnsupportedType, at, "@kernel(cluster:) expects 0 or 1..=16") }
+                cluster = n
+                cluster_span = Option.Some(at)
+            }
+            _ => fail word_reject(blood.Code.UnsupportedType, at, "unknown `$key` key in @kernel; expected `max_threads`, `min_blocks`, or `cluster`"),
+        }
+    }
+    compiler.BirKernel { sym, max_threads: max_threads.to_u32(), min_blocks: min_blocks.to_u32(), cluster: cluster.to_u32() }
+}
+
 priv fn item_export(c: Ctx, a: blood.SurfaceAttr, prev: Option<str>, prev_span: Option<blood.TextSpan>, policy: ExportPolicy) -> str fails { blood.Rejected, blood.Unsupported } {
     if policy is ExportPolicy.Forbidden {
         fail word_reject(blood.Code.ExternSignature, a.span, "@${a.path} is only allowed on top-level functions")
@@ -196,6 +256,8 @@ priv fn item_fn_head_owned(mut c: Ctx, it: blood.SurfaceItem, move sig: FnSigPar
     let target_span: Option<blood.TextSpan> = Option.None
     let target_features: u16 = 0u16
     let target_features_span: Option<blood.TextSpan> = Option.None
+    let kernel: Option<compiler.BirKernel> = Option.None
+    let kernel_span: Option<blood.TextSpan> = Option.None
     let signal_safe = false
     let interpolator = false
     let interpolator_span: Option<blood.TextSpan> = Option.None
@@ -284,6 +346,11 @@ priv fn item_fn_head_owned(mut c: Ctx, it: blood.SurfaceItem, move sig: FnSigPar
             target_mask = mask
             target_span = Option.Some(a.span)
         }
+        "kernel" => {
+            if kernel_span is Option.Some(prev) { fail dup_reject_at(a.span, prev, "duplicate @kernel attribute; a function has one NVPTX64 entry name") }
+            kernel = Option.Some(item_kernel(c, a, policy)?)
+            kernel_span = Option.Some(a.span)
+        }
         "target_feature" => {
             if !in_std_realm_trusted(c.ns, c.self_key.bind_ns, c.path, c.trust) {
                 fail word_reject(blood.Code.UnsupportedType, a.span, "@target_feature is written only in the std or compiler realm, not in an application file")
@@ -332,8 +399,22 @@ priv fn item_fn_head_owned(mut c: Ctx, it: blood.SurfaceItem, move sig: FnSigPar
         if export_name is Option.Some {
             fail word_reject(blood.Code.UnsupportedType, at, "@target_feature cannot be placed on an @export or @c_fn function; C callers do not run Blood's runtime feature check")
         }
+        if kernel is Option.Some {
+            fail word_reject(blood.Code.UnsupportedType, at, "@target_feature cannot be combined with @kernel; NVPTX64 kernels use the module's GPU architecture")
+        }
     }
-    FnHead { func: blood.DefFn { type_params: move sig.generics, budget, todo, params, ret: rt, from_clause, errors, services, pre, post, body: std.meta.Expr { id: c.d.exprs.len() }, overflow, always_inline: inline_always, inline_hint, cold: cold_fn, inline_never, export_name, target_mask, signal_safe, interpolator, target_features }, scope }
+    if kernel_span is Option.Some(at) {
+        if inline_always || inline_hint || cold_fn {
+            fail word_reject(blood.Code.Syntax, at, "@kernel cannot be combined with @inline or @cold; only @inline(never) is permitted")
+        }
+        if export_name is Option.Some {
+            fail word_reject(blood.Code.Syntax, at, "@kernel cannot be combined with @export or @c_fn; the kernel symbol is its NVPTX64 entry name")
+        }
+        if it.intrinsic is Option.Some {
+            fail word_reject(blood.Code.InvalidIntrinsicSignature, at, "@kernel cannot be placed on an intrinsic declaration")
+        }
+    }
+    FnHead { func: blood.DefFn { type_params: move sig.generics, budget, todo, params, ret: rt, from_clause, errors, services, pre, post, body: std.meta.Expr { id: c.d.exprs.len() }, overflow, always_inline: inline_always, inline_hint, cold: cold_fn, inline_never, export_name, target_mask, signal_safe, interpolator, target_features, kernel }, scope }
 }
 
 /// The expression holding one `@target` argument's OS string: `os = "linux"` (`Assign`) or

@@ -1,0 +1,275 @@
+namespace blood.emit;
+
+@derive(Eq, Copy)
+pub enum NvptxKind { Ptx, Cubin }
+
+pub struct NvptxBuildOpts {
+    pub kind: NvptxKind,
+    pub gpu_arch: str,
+    pub out: str,
+    pub symbols: bool = false,
+    pub opt_flag: str = "-O3",
+    pub cc_override: str = "",
+}
+
+pub struct NvptxReport {
+    pub out: str,
+    pub gpu_arch: str,
+    pub ptx_version: str,
+    pub kernels: Vec<str>,
+    pub functions: u64,
+    pub trap_count: u64,
+    pub ptxas_log: str,
+}
+
+pub fn nvptx_arch_ok(arch: str) -> bool {
+    arch == "sm_89" || arch == "sm_90a" || arch == "sm_100a" || arch == "sm_103a" || arch == "sm_120a"
+}
+
+priv fn nvptx_ptx_version_ok(version: str) -> bool {
+    if version.len() != 2u64 { return false }
+    let major = version.byte(0u64)
+    let minor = version.byte(1u64)
+    if minor < '0' || minor > '9' { return false }
+    major == '8' || (major == '9' && minor <= '3')
+}
+
+priv fn nvptx_log(stdout: str, stderr: str) -> str {
+    if stdout.len() == 0u64 { return stderr.clone() }
+    if stderr.len() == 0u64 { return stdout.clone() }
+    "$stdout$stderr"
+}
+
+/// Run the first candidate that can be spawned. A non-zero tool result is returned to the caller;
+/// fallback is only for a missing/unstartable candidate, never for hiding a compilation failure.
+priv fn nvptx_run_tool(candidates: Vec<str>, args: Vec<str>, at: str) -> std.sys.Output needs { std.os.Libc } fails { EmitFault } {
+    let last_path = ""
+    for candidate in candidates {
+        last_path = candidate.clone()
+        let cmd = std.sys.command(candidate)
+        for arg in args { std.sys.arg(mut cmd, arg.clone()) }
+        let ran: Option<std.sys.Output> = provide { std.sys.SystemProcess } {
+            try {
+                .Some(std.sys.Process.run_status(cmd)?)
+            } catch {
+                std.sys.IoError { .. } => .None
+            }
+        }
+        if ran is .Some(out) { return out }
+    }
+    fail EmitFault.CcSpawn { at: at.clone(), path: last_path }
+}
+
+priv fn nvptx_check_tool(out: std.sys.Output, at: str) fails { EmitFault } {
+    let exit = blood.drive_core.exit_code(out.status)
+    if exit != 0u32 {
+        fail EmitFault.CcFailed { at: at.clone(), exit, stderr: nvptx_log(out.stdout, out.stderr) }
+    }
+}
+
+priv fn nvptx_write(path: str, text: str) needs { std.os.Libc } fails { EmitFault } {
+    try {
+        std.os.replace_file(path, std.bytes.of_str(text), .RenameOnly)?
+    } catch {
+        std.os.Errno { code } => fail EmitFault.Io { op: .Write, code, path: path.clone() }
+    }
+}
+
+priv fn nvptx_read_text(path: str) -> str needs { std.sys.Fs } fails { EmitFault } {
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail EmitFault.BodyGap {
+            item: path.clone(),
+            reason: "cannot read generated PTX: ${kind.message()}",
+        }
+        std.Malformed { at } => fail EmitFault.Malformed { item: path.clone(), at }
+    }
+}
+
+priv fn nvptx_publish(from: str, to: str) needs { std.os.Libc } fails { EmitFault } {
+    try {
+        std.os.rename(from, to)?
+    } catch {
+        std.os.Errno { code } => fail EmitFault.Io { op: .Rename, code, path: "$from -> $to" }
+    }
+}
+
+pub fn emit_nvptx_build(prog: blood.query.ClosedBundle, opts: NvptxBuildOpts) -> NvptxReport needs { std.os.Libc, std.sys.Fs } fails { EmitFault } {
+    if !nvptx_arch_ok(opts.gpu_arch) {
+        fail EmitFault.BodyGap { item: "nvptx", reason: "unsupported GPU architecture '${opts.gpu_arch}'" }
+    }
+    if opts.out.trim() == "" {
+        fail EmitFault.BodyGap { item: "nvptx", reason: "an output path is required" }
+    }
+    let ptx_version = blood.drive_core.env_text("BLOOD_PTX")
+    if ptx_version == "" { ptx_version = "92" }
+    if !nvptx_ptx_version_ok(ptx_version) {
+        fail EmitFault.BodyGap { item: "nvptx", reason: "BLOOD_PTX must be a two-digit version from 80 through 93" }
+    }
+    let dump_ll = blood.drive_core.env_text("BLOOD_NVPTX_DUMP_LL")
+    let dump_ptx = blood.drive_core.env_text("BLOOD_NVPTX_DUMP_PTX")
+    let ptxas_log_path = blood.drive_core.env_text("BLOOD_NVPTX_PTXAS_LOG")
+    let out_norm = nvptx_norm_path(opts.out)
+    for dump in [dump_ll.clone(), dump_ptx.clone(), ptxas_log_path.clone()] {
+        if dump != "" && nvptx_norm_path(dump) == out_norm {
+            fail EmitFault.BodyGap { item: "nvptx", reason: "a debug dump path cannot alias the final output" }
+        }
+    }
+
+    let cc_candidates: Vec<str> = if opts.cc_override.trim() != "" {
+        [opts.cc_override.trim()]
+    } else if blood.drive_core.env_text("BLOOD_CC") != "" {
+        [blood.drive_core.env_text("BLOOD_CC")]
+    } else {
+        ["/usr/lib/llvm-23/bin/clang", "clang-23", "clang"]
+    }
+    let ptxas_candidates: Vec<str> = if blood.drive_core.env_text("BLOOD_PTXAS") != "" {
+        [blood.drive_core.env_text("BLOOD_PTXAS")]
+    } else {
+        ["/usr/local/cuda/bin/ptxas", "/usr/local/cuda-13.3/bin/ptxas", "ptxas"]
+    }
+
+    let units: Vec<blood.link.LinkUnit> = [u.unit.clone() for u in prog.units]
+    // Library links require canonical id order when no single entry overrides their root order.
+    units.sort_by(|x: blood.link.LinkUnit, y: blood.link.LinkUnit| -> Ordering {
+        if blood.hash_before(x.id, y.id) {
+            Ordering.Less
+        } else if x.id.eq(y.id) {
+            Ordering.Equal
+        } else {
+            Ordering.Greater
+        }
+    })
+    let consts: Vec<blood.Baked> = [c.baked.clone() for c in prog.consts]
+    let rt: Vec<blood.link.RtBinding> = [
+        blood.link.RtBinding { name: r.name.clone(), id: prog.units[r.unit_index].content }
+        for r in prog.runtime
+    ]
+    let linked = try {
+        blood.link.link_bir_named(
+            units,
+            prog.sigs,
+            consts,
+            [],
+            rt,
+            prog.target,
+            compiler.EntryAbi.Library,
+            .None,
+            .AllowWithProof,
+            .Refuse,
+        )?
+    } catch {
+        compiler.InvalidBir { rule } => fail EmitFault.BodyGap {
+            item: "nvptx",
+            reason: "invalid BIR: rule ${compiler.rule_code(rule)}",
+        }
+        std.Malformed { at } => fail EmitFault.Malformed { item: "nvptx", at }
+        compiler.BodyGap { reason } => fail EmitFault.BodyGap { item: "nvptx", reason }
+        blood.link.RtMissing { names, .. } => fail EmitFault.BodyGap {
+            item: "nvptx",
+            reason: "missing runtime: ${std.text.join(names, ", ")}",
+        }
+        blood.Unsupported { feature, site } => fail EmitFault.Unsupported {
+            item: "nvptx",
+            gap: blood.Unsupported { feature, site },
+        }
+    }
+    let m = linked.wire.module
+    if linked.frames.len() != m.functions.len() {
+        fail EmitFault.BodyGap { item: "nvptx", reason: "incomplete function frames" }
+    }
+    let frames: Vec<compiler.FnOwnership> = Vec.with_capacity(m.functions.len())
+    for i in 0..m.functions.len() {
+        if linked.frames[i].len() == 0u64 {
+            fail EmitFault.BodyGap { item: "nvptx", reason: "missing solved function frame" }
+        }
+        let own = m.functions[i].function.counted.clone() ?? fail EmitFault.BodyGap {
+            item: "nvptx",
+            reason: "missing solved function ownership",
+        }
+        frames.push(own)
+    }
+    let emitted = try {
+        compiler.emit_nvptx_module(m, frames, compiler.NvptxEmitOpts {
+            gpu_arch: opts.gpu_arch.clone(),
+            no_trap: blood.drive_core.env_text("BLOOD_NVPTX_NO_TRAP") == "1",
+            debug_lines: opts.symbols,
+        })?
+    } catch {
+        compiler.BodyGap { reason } => fail EmitFault.BodyGap { item: "nvptx", reason }
+    }
+
+    let tmp_base = "${opts.out}.nvptx-${std.os.current_pid()}-${std.sync.next_unique_id()}"
+    let tmp_ll = "$tmp_base.ll"
+    let tmp_ptx = "$tmp_base.ptx"
+    let tmp_cubin = "$tmp_base.cubin"
+    defer {
+        std.os.unlink_quiet(tmp_ll)
+        std.os.unlink_quiet(tmp_ptx)
+        std.os.unlink_quiet(tmp_cubin)
+    }
+
+    nvptx_write(tmp_ll, emitted.ir)?
+    if dump_ll != "" { nvptx_write(dump_ll, emitted.ir)? }
+    let clang_out = nvptx_run_tool(cc_candidates, [
+        opts.opt_flag.clone(),
+        "-ffp-contract=off",
+        "--target=nvptx64-nvidia-cuda",
+        "-march=${opts.gpu_arch}",
+        "-Xclang",
+        "-target-feature",
+        "-Xclang",
+        "+ptx$ptx_version",
+        "-S",
+        "-o",
+        tmp_ptx.clone(),
+        tmp_ll.clone(),
+    ], "clang")?
+    nvptx_check_tool(clang_out, "clang")?
+    if dump_ptx != "" { nvptx_write(dump_ptx, nvptx_read_text(tmp_ptx)?)? }
+
+    let ptxas_log = ""
+    if opts.kind is .Cubin {
+        let ptxas_args: Vec<str> = ["-v", "-arch=${opts.gpu_arch}"]
+        if opts.symbols { ptxas_args.push("--generate-line-info") }
+        ptxas_args.push(tmp_ptx.clone())
+        ptxas_args.push("-o")
+        ptxas_args.push(tmp_cubin.clone())
+        let ptxas_out = nvptx_run_tool(ptxas_candidates, ptxas_args, "ptxas")?
+        ptxas_log = nvptx_log(ptxas_out.stdout, ptxas_out.stderr)
+        if ptxas_log_path != "" { nvptx_write(ptxas_log_path, ptxas_log)? }
+        nvptx_check_tool(ptxas_out, "ptxas")?
+    }
+
+    let final_tmp = if opts.kind is .Ptx { tmp_ptx.clone() } else { tmp_cubin.clone() }
+    nvptx_publish(final_tmp, opts.out)?
+    NvptxReport {
+        out: opts.out.clone(),
+        gpu_arch: opts.gpu_arch.clone(),
+        ptx_version,
+        kernels: emitted.kernels,
+        functions: emitted.functions,
+        trap_count: emitted.trap_count,
+        ptxas_log,
+    }
+}
+
+priv fn nvptx_norm_path(raw: str) -> str {
+    let abs = raw.starts_with("/")
+    let parts: Vec<str> = []
+    for seg in raw.split("/") {
+        if seg == "" || seg == "." { continue }
+        if seg == ".." && parts.len() > 0u64 && parts[parts.len() - 1u64] != ".." {
+            let _ = try parts.pop()
+        } else if seg != ".." || !abs {
+            parts.push(seg.clone())
+        }
+    }
+    let out: str = if abs { "/" } else { "" }
+    for i in 0..parts.len() {
+        if i > 0u64 { out.push("/") }
+        out.push(parts[i])
+    }
+    out
+}

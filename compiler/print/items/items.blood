@@ -641,6 +641,9 @@ priv fn put_test_meta(meta: Option<blood.TestMeta>, mut o: Out) fails { blood.Un
     }
 }
 
+/// PTX source strings use `\$` for a literal dollar; the PTX parser normalizes it to `$$`.
+priv fn quoted_ptx(s: str) -> str { quoted_item(s).replace("$$$$", "\\$$") }
+
 priv fn item_fn(d: blood.Def, p: blood.Presentation, name: str, f: blood.DefFn, param_base: u64, level_base: u64, tp_base: u64, mut o: Out) fails { blood.Unsupported } {
     if f.todo is Option.Some(value) { put_str_attr("todo", value, mut o) }
     put_budget(f.budget, mut o)
@@ -650,6 +653,16 @@ priv fn item_fn(d: blood.Def, p: blood.Presentation, name: str, f: blood.DefFn, 
     if f.interpolator { put_flag_attr("interpolator", mut o) }
     target_mask_attr(mut o, f.target_mask, true)?
     target_features_attr(mut o, f.target_features)?
+    if f.kernel is Option.Some(k) {
+        if !compiler.ptx_kernel_sym_ok(k.sym) || k.max_threads > 1024u32 || k.min_blocks > 32u32 || k.cluster > 16u32 {
+            fail print_gap(blood.Construct.Malformed, blood.Site.Whole)
+        }
+        let args = quoted_item(k.sym)
+        if k.max_threads != 0u32 { args.push(", max_threads: ${k.max_threads}") }
+        if k.min_blocks != 0u32 { args.push(", min_blocks: ${k.min_blocks}") }
+        if k.cluster != 0u32 { args.push(", cluster: ${k.cluster}") }
+        put_word_attr("kernel", args, mut o)
+    }
     if f.export_name is Option.Some(value) {
         if f.signal_safe { put_word_attr("c_fn", "${quoted_item(value)}, signal_safe: true", mut o) }
         else if blood.is_internal_export_hook(value) { put_str_attr("c_fn", value, mut o) }
@@ -688,7 +701,20 @@ priv fn item_fn(d: blood.Def, p: blood.Presentation, name: str, f: blood.DefFn, 
         o.indent = o.indent-1; newline(mut o)
     } else { put(mut o, " ") }
     if intrinsic is Option.Some(value) {
-        put(mut o, "${punct_text(blood.Punct.Assign)} ${punct_text(blood.Punct.At)}intrinsic${punct_text(blood.Punct.LParen)}"); put(mut o, quoted_item(value)); put(mut o, punct_text(blood.Punct.RParen))
+        match compiler.ptx_spec_decode(value) {
+            .Some(sp) => {
+                put(mut o, "${punct_text(blood.Punct.Assign)} ${punct_text(blood.Punct.At)}ptx${punct_text(blood.Punct.LParen)}")
+                put(mut o, quoted_ptx(sp.asm_text))
+                put(mut o, ", ")
+                put(mut o, quoted_ptx(sp.constraints))
+                if !sp.sideeffect { put(mut o, ", sideeffect: false") }
+                if sp.convergent { put(mut o, ", convergent: true") }
+                put(mut o, punct_text(blood.Punct.RParen))
+            }
+            .None => {
+                put(mut o, "${punct_text(blood.Punct.Assign)} ${punct_text(blood.Punct.At)}intrinsic${punct_text(blood.Punct.LParen)}"); put(mut o, quoted_item(value)); put(mut o, punct_text(blood.Punct.RParen))
+            }
+        }
     } else { print_braced(d, p, f.body, mut o)? }
 }
 

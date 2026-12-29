@@ -174,12 +174,72 @@ priv fn sn_zeroable_slice_elem(deps: blood.Sigs, types: blood.Types, generics: V
     sn_plain_elem_ok(deps, types, generics, ty, depth, ElemPolicy.Zeroable)
 }
 
+priv fn sn_ptx_reg_holds(reg: compiler.PtxReg, types: blood.Types, ty: blood.TyId) -> bool {
+    let i = blood.Ordinal.index(ty)
+    if i >= types.nodes.len() { return false }
+    let node = types.nodes[i]
+    match reg {
+        .R => node is blood.TyNode.Int { bits: 32, .. },
+        .L => node is blood.TyNode.Int { bits: 64, .. },
+        .F => node is blood.TyNode.Float { bits: 32 },
+        .D => node is blood.TyNode.Float { bits: 64 },
+        .H => node is blood.TyNode.Int { bits: 16, .. } || node is blood.TyNode.Float { bits: 16 },
+        .Imm => node is blood.TyNode.Int { bits: 8 | 16 | 32 | 64, .. },
+    }
+}
+
+priv fn sn_ptx_intrinsic_types(op: str, params: Vec<blood.SigParam>, ret: blood.TyId, body: std.meta.Expr, types: blood.Types, generics: Vec<blood.SigGeneric>) fails { blood.Rejected } {
+    if generics.len() != 0 {
+        fail sn_intrinsic_refusal(body, "@ptx declarations cannot have type parameters")
+    }
+    let .Some(spec) = compiler.ptx_spec_decode(op) else {
+        fail sn_intrinsic_refusal(body, "invalid encoded @ptx intrinsic name")
+    }
+    let pc = match compiler.parse_ptx_constraints(spec.constraints) {
+        .Ok(value) => value,
+        .Err(err) => fail sn_intrinsic_refusal(body, "invalid @ptx constraints: $err"),
+    }
+    if spec.asm_text == compiler.PTX_SMEM_BASE_SENTINEL
+        && !(pc.outputs.len() == 1 && pc.outputs[0] is compiler.PtxReg.R && pc.inputs.len() == 0 && !pc.clobber_memory)
+    {
+        fail sn_intrinsic_refusal(body, "@ptx shared-memory base sentinel requires exactly one `=r` output and no inputs")
+    }
+    if params.len() != pc.inputs.len() {
+        fail sn_intrinsic_refusal(body, "@ptx takes ${pc.inputs.len()} parameters, not ${params.len()}")
+    }
+    for i in 0..params.len() {
+        if !(params[i].binder is blood.Binder.View) || !sn_ptx_reg_holds(pc.inputs[i], types, params[i].ty) {
+            fail sn_intrinsic_refusal(body, "@ptx parameter ${i + 1} must be a borrowed scalar matching its PTX constraint")
+        }
+    }
+    let ri = blood.Ordinal.index(ret)
+    if ri >= types.nodes.len() { fail sn_intrinsic_refusal(body, "@ptx has an invalid return type") }
+    let ret_ok = if pc.outputs.len() == 0 {
+        types.nodes[ri] is blood.TyNode.Unit
+    } else if pc.outputs.len() == 1 {
+        sn_ptx_reg_holds(pc.outputs[0], types, ret)
+    } else {
+        match types.nodes[ri] {
+            blood.TyNode.Tuple { items } => items.len() == pc.outputs.len() && for i in 0..items.len() {
+                if !sn_ptx_reg_holds(pc.outputs[i], types, items[i]) { break false }
+            } else { true },
+            _ => false,
+        }
+    }
+    if !ret_ok {
+        fail sn_intrinsic_refusal(body, "@ptx return type must be `()`, one output scalar, or a tuple exactly matching its output constraints")
+    }
+}
 /// An intrinsic binding's types answer to its row: the operand count the row accepts, and each
 /// operand and the result the type its lowering reads (the row's `types` and `ret`), so `buf_set` on a
 /// `str` or `buf_get` returning a `str` from a `buf<u8>` is refused here, not miscompiled.
 /// An unknown id stays access's IntrinsicBody refusal.
 pub fn sn_intrinsic_types(intrinsic: Option<str>, params: Vec<blood.SigParam>, ret: blood.TyId, body: std.meta.Expr, types: blood.Types, deps: blood.Sigs, generics: Vec<blood.SigGeneric>) fails { blood.Rejected } {
     if intrinsic is Option.Some(op) && blood.intrinsics.id_of(op) is Option.Some(id) {
+        if id is blood.intrinsics.IntrinsicId.PtxAsm {
+            sn_ptx_intrinsic_types(op, params, ret, body, types, generics)?
+            return
+        }
         if id is .ForkOpen | .ForkSeal
             | .ForkReadToken | .ForkPublish | .ForkDropBox {
             let msg = "@intrinsic(\"${op}\") is compiler-synthesized for fork outcome cleanup"
@@ -639,6 +699,19 @@ priv fn sn_fn_header_ix(d: blood.Def, deps: blood.Sigs, func: blood.DefFn, move 
     let ret = blood.check.resolve_type_with(d, deps, func.ret, mut types, mut ix)?
     blood.check.sn_intrinsic_types(intrinsic, params, ret, func.body, types, deps, generics)?
     let needs = blood.check.sn_needs(d, deps, func.services)?
+    if intrinsic is Option.Some(op) && compiler.is_ptx_intrinsic_name(op) {
+        let has_unsafe = for p in needs {
+            if blood.row_at(deps, p) is Option.Some(row)
+                && deps.sig_view(row.to_u64()).node is blood.SigNode.Service { origin, .. }
+                && origin == blood.STD_UNSAFE_ORIGIN
+            {
+                break true
+            }
+        } else { false }
+        if !has_unsafe {
+            fail blood.check.sn_intrinsic_refusal(func.body, "@ptx declarations must declare `needs { std.Unsafe }`")
+        }
+    }
     let fails = blood.check.sn_fails(d, deps, func.errors)?
     blood.check.sn_export_check(deps, func, intrinsic, params, ret, needs, fails, types)?
     blood.check.sn_signal_safe_body(d, func)?
