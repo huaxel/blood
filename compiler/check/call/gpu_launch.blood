@@ -233,7 +233,7 @@ pub fn gpu_launch_call(env: Env, mut s: State, r: Request, kernel: Target, name:
     } else {
         gpu_launch_default(env, mut s, launch_ty, r.expr)?
     }
-    let .Some(sym) = kernel_sym else { fail missing(at, blood.Construct.Malformed) }
+    let .Some(sym) = kernel_sym.to_opt() else { fail missing(at, blood.Construct.Malformed) }
     let str_ty = ty(mut s, blood.TyNode.Str, at)?
     let sym_v = v_text(mut s, sym, str_ty, r.expr)?
     let unit = ty(mut s, blood.TyNode.Unit, at)?

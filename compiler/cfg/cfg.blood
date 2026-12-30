@@ -311,7 +311,7 @@ pub struct FnHeader {
     signal_safe: bool = false
     target_features: u16 = 0u16
     /// `@kernel`: NVPTX64 entry metadata carried through planning into `BirFunction`.
-    pub kernel: Option<compiler.BirKernel> = Option<compiler.BirKernel>.None
+    pub kernel: compiler.BirKernelBox = compiler.BirKernelBox {}
     /// The body's own type parameters written `<linear T>` under no bound that lets a scope drop
     /// one (`std.Discard`, `std.Clone`, `std.Copy`): access consumes a value of one, never drops it.
     linear_params: Vec<u32> = []

@@ -876,12 +876,12 @@ priv fn sn_fn_header_ix(d: blood.Def, deps: blood.Sigs, func: blood.DefFn, move 
     let forwards_fails = blood.fn_params_forward(types, params)
     let from = blood.check.sn_from(func.from_clause)
     sn_ceilings(d, func.params, mut from)?
-    let (gpu_role, kernel_sym): (u8, Option<str>) = if func.kernel is .Some(k) {
-        (blood.GPU_ROLE_KERNEL, .Some(k.sym.clone()))
+    let (gpu_role, kernel_sym): (u8, blood.KernelSymBox) = if compiler.bir_kernel_unbox(func.kernel) is .Some(k) {
+        (blood.GPU_ROLE_KERNEL, blood.KernelSymBox.from_opt(.Some(k.sym.clone())))
     } else if func.device {
-        (blood.GPU_ROLE_DEVICE, .None)
+        (blood.GPU_ROLE_DEVICE, blood.KernelSymBox.from_opt(.None))
     } else {
-        (blood.GPU_ROLE_HOST, .None)
+        (blood.GPU_ROLE_HOST, blood.KernelSymBox.from_opt(.None))
     }
     blood.SigNode.Fn { params, ret, needs, fails, has_requires: func.pre.len() != 0, intrinsic, inline, budget: blood.check.sn_budget(func.budget), from, export_name: func.export_name.clone(), inline_uses, forwards_fails, defaults, gpu_role, kernel_sym }
 }

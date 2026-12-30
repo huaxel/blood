@@ -61,7 +61,7 @@ priv fn qv2_export_name(def: blood.Def, os_bit: u8 = 255, include_kernels: bool 
     let .Fn { func } = def.kind else { return .None }
     if func.signal_safe || (func.target_mask & os_bit) == 0 { return .None }
     if func.export_name is .Some(name) { return .Some(name.clone()) }
-    if include_kernels && func.kernel is .Some(kern) { return .Some(kern.sym.clone()) }
+    if include_kernels && compiler.bir_kernel_unbox(func.kernel) is .Some(kern) { return .Some(kern.sym.clone()) }
     .None
 }
 
@@ -304,7 +304,7 @@ priv fn qv2_kernel_scope_for(mut owner: blood.store_v2.Session, decls: Vec<V2Dec
         scope.found = true
         if d.is_test || blood.emit.cdylib_is_test_file(d.path) || !d.is_kernel { continue }
         let id = qv2_id(mut owner, d.name)?
-        if qv2_member_def(mut owner, d.name, id) is .Some(def) && def.kind is .Fn { func } && func.kernel is .Some(kernel) {
+        if qv2_member_def(mut owner, d.name, id) is .Some(def) && def.kind is .Fn { func } && compiler.bir_kernel_unbox(func.kernel) is .Some(kernel) {
             if gpu_arch != "" && !compiler.nvptx_arch_matches(kernel.arch_mask, gpu_arch) { continue }
             keyed.insert(qv2_target_decl_key(d), (id, d.path.clone()))
         }
@@ -338,7 +338,7 @@ priv fn qv2_kernel_exact_scope(mut owner: blood.store_v2.Session, decls: Vec<V2D
         blood.Unsupported => fail HostRefusal { text: "unsupported form for `$raw_target`" }
     }
     let .Fn { func } = def.kind else { fail HostRefusal { text: "`$raw_target` is not an @kernel function" } }
-    let .Some(kernel) = func.kernel else { fail HostRefusal { text: "`$raw_target` is not an @kernel function" } }
+    let .Some(kernel) = compiler.bir_kernel_unbox(func.kernel) else { fail HostRefusal { text: "`$raw_target` is not an @kernel function" } }
     if gpu_arch != "" && !compiler.nvptx_arch_matches(kernel.arch_mask, gpu_arch) {
         fail HostRefusal { text: "`$raw_target` @kernel arch mask '${compiler.nvptx_arch_mask_text(kernel.arch_mask)}' does not include requested GPU architecture '$gpu_arch'" }
     }

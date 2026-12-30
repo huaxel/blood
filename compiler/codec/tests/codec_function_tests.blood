@@ -746,7 +746,7 @@ priv fn fn_def_of(func: blood.DefFn) -> blood.Def {
 }
 
 priv fn fn_gpu_def(kernel: Option<compiler.BirKernel>, device: bool) -> blood.Def {
-    fn_def_of(blood.DefFn { kernel: kernel.clone(), device, ..fn_ext_func(false, 0u16, std.meta.OverflowMode.Default) })
+    fn_def_of(blood.DefFn { kernel: compiler.bir_kernel_box(kernel.clone()), device, ..fn_ext_func(false, 0u16, std.meta.OverflowMode.Default) })
 }
 
 /// An impl with a Unit self type and `ops`, matching the item codec's member fixture.
@@ -968,7 +968,7 @@ test "@kernel extended metadata round-trips with exact wire order and interface 
     let (_, plain_iface) = fn_ext_read(plain_bytes.view_of(), FnSite.Item)?
     let (raw, iface) = fn_ext_read(bytes.view_of(), FnSite.Item)?
     let (projected, projected_iface) = fn_ext_read_projected(bytes.view_of(), FnSite.Item)?
-    assert raw.kernel == Option.Some(full.clone()) && !raw.device
+    assert compiler.bir_kernel_unbox(raw.kernel) == Option.Some(full.clone()) && !raw.device
     assert projected.kernel == raw.kernel && projected_iface == iface
     let marker = plain_iface.len()
     assert iface.len() == marker + 5 + full.sym.len()
@@ -987,7 +987,7 @@ test "@kernel extended metadata round-trips with exact wire order and interface 
     tuned.max_stack = Option.None
     let tuned_back = decode(encode(fn_gpu_def(Option.Some(tuned), false))?.view_of())?
     assert tuned_back.stem != back.stem && tuned_back.iface_stem == back.iface_stem
-    assert match back.kind { blood.DefKind.Fn { func } => func.kernel == Option.Some(full.clone()), _ => false }
+    assert match back.kind { blood.DefKind.Fn { func } => compiler.bir_kernel_unbox(func.kernel) == Option.Some(full.clone()), _ => false }
 }
 
 /// Absent limits and each limit's boundary survive independently. Invalid symbols, legacy
@@ -1006,7 +1006,7 @@ test "@kernel extension validates flags, arch mask, and register limits both way
         let bytes = encode(fn_gpu_def(Option.Some(k.clone()), false))?
         let back = decode(bytes.view_of())?
         assert encode(back)? == bytes
-        assert match back.kind { blood.DefKind.Fn { func } => func.kernel == Option.Some(k.clone()), _ => false }
+        assert match back.kind { blood.DefKind.Fn { func } => compiler.bir_kernel_unbox(func.kernel) == Option.Some(k.clone()), _ => false }
     }
 
     let invalid: Vec<compiler.BirKernel> = [
@@ -1089,7 +1089,7 @@ test "@device round-trips with D1 iface marker and rejects invalid sites and con
     let f = fn_ext_func(false, 0u16, std.meta.OverflowMode.Default)
     let k = compiler.BirKernel { sym: "k" }
     let conflicts: Vec<blood.DefFn> = [
-        blood.DefFn { device: true, kernel: Option.Some(k.clone()), ..f.clone() },
+        blood.DefFn { device: true, kernel: Option.Some(std.Box.new(k.clone())), ..f.clone() },
         blood.DefFn { device: true, cold: true, ..f.clone() },
         blood.DefFn { device: true, export_name: Option.Some("sym"), ..f.clone() },
         blood.DefFn { device: true, target_features: 3u16, ..f.clone() },

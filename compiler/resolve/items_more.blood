@@ -221,9 +221,12 @@ priv fn refuse_fn_attr(
         )
         "derive" => word_reject(.DeriveAttr, a.span, "attribute `@derive` is not allowed on ${owner}")
         _ => {
-            if is_intrinsic { return refuse_attr(a, owner, "`@inline`, `@overflow`, `@budget`, `@ptx`") }
-            let allowed: str = "`@inline`, `@cold`, `@overflow`, `@budget`, `@ptx`"
-            if top_level { allowed.push(", `@kernel`, `@device`, `@export`, `@c_fn`, `@target`, `@interpolator`, `@derive`") }
+            if is_intrinsic {
+                let intr_allowed = if top_level { "`@inline`, `@overflow`, `@budget`, `@ptx`" } else { "`@inline`, `@overflow`, `@budget`" }
+                return refuse_attr(a, owner, intr_allowed)
+            }
+            let allowed: str = "`@inline`, `@cold`, `@overflow`, `@budget`"
+            if top_level { allowed.push(", `@ptx`, `@kernel`, `@device`, `@export`, `@c_fn`, `@target`, `@interpolator`, `@derive`") }
             if in_std_realm_trusted(c.ns, c.self_key.bind_ns, c.path, c.trust) {
                 allowed.push(", `@target_feature`")
                 if top_level { allowed.push(", `@lang`") }
@@ -535,7 +538,7 @@ priv fn item_fn_head_owned(mut c: Ctx, it: blood.SurfaceItem, move sig: FnSigPar
     if overflow_span is Option.None && (kernel is Option.Some || device) {
         overflow = std.meta.OverflowMode.Wrap
     }
-    FnHead { func: blood.DefFn { type_params: move sig.generics, budget, todo, params, ret: rt, from_clause, errors, services, pre, post, body: std.meta.Expr { id: c.d.exprs.len() }, overflow, always_inline: inline_always, inline_hint, cold: cold_fn, inline_never, export_name, intrinsic, target_mask, signal_safe, interpolator, target_features, kernel, device }, scope }
+    FnHead { func: blood.DefFn { type_params: move sig.generics, budget, todo, params, ret: rt, from_clause, errors, services, pre, post, body: std.meta.Expr { id: c.d.exprs.len() }, overflow, always_inline: inline_always, inline_hint, cold: cold_fn, inline_never, export_name, intrinsic, target_mask, signal_safe, interpolator, target_features, kernel: compiler.bir_kernel_box(move kernel), device }, scope }
 }
 
 /// The expression holding one `@target` argument's OS string: `os = "linux"` (`Assign`) or

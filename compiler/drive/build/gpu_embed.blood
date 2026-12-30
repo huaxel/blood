@@ -82,7 +82,7 @@ pub fn qv2_collect_gpu_kernel_pkgs(
         let .Fn { func } = def.kind else {
             fail HostRefusal { text: "kernel catalog row is not a function: '${d.store_name}'" }
         }
-        let .Some(kernel) = func.kernel else {
+        let .Some(kernel) = compiler.bir_kernel_unbox(func.kernel) else {
             fail HostRefusal { text: "kernel catalog row is stale: '${d.store_name}'" }
         }
         rows.push((

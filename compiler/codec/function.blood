@@ -185,7 +185,7 @@ pub fn read_fn_at(bs: [u8], mut r: Reader, mut d: blood.Def, mut iface: Vec<u8>,
     if kernel is Option.Some(k) { iface.push(0xD2u8); put_str(mut iface, k.sym) }
     r.locals = base; r.in_iface = true
     if site is FnSite.Member { r.type_params = ty_base }
-    blood.DefFn { type_params, budget, todo, params, ret, from_clause, errors, services, pre, post, body, overflow: mode, always_inline: inline_always, inline_hint: inline_marked && !inline_always, cold, inline_never, export_name, intrinsic, target_mask, signal_safe, interpolator, target_features, kernel, device }
+    blood.DefFn { type_params, budget, todo, params, ret, from_clause, errors, services, pre, post, body, overflow: mode, always_inline: inline_always, inline_hint: inline_marked && !inline_always, cold, inline_never, export_name, intrinsic, target_mask, signal_safe, interpolator, target_features, kernel: compiler.bir_kernel_box(move kernel), device }
 }
 
 @inline
@@ -212,8 +212,8 @@ pub fn put_fn_at(d: blood.Def, f: blood.DefFn, mut out: Vec<u8>, base: u64) fail
     stack_put_expr(d, f.body, mut out, p, base + n, ExprFrame { depth: 0 }, type_param_count)?
     let has_kernel = f.kernel is Option.Some
     let has_device = f.device
-    if f.kernel is Option.Some(k) {
-        if !(d.kind is blood.DefKind.Fn) || !codec_kernel_ok(k) { fail Malformed { at: out.len() } }
+    if f.kernel is Option.Some(kb) {
+        if kb.is_empty() || !(d.kind is blood.DefKind.Fn) || !codec_kernel_ok(kb.view_of()[0u64]) { fail Malformed { at: out.len() } }
         if f.always_inline || f.inline_hint || f.cold || f.intrinsic is Option.Some || f.export_name is Option.Some || f.target_features != 0u16 {
             fail Malformed { at: out.len() }
         }
@@ -251,7 +251,7 @@ pub fn put_fn_at(d: blood.Def, f: blood.DefFn, mut out: Vec<u8>, base: u64) fail
             out.push((f.target_features & 0xFFu16).to_u8())
             out.push((f.target_features >> 8u16).to_u8())
         }
-        if f.kernel is Option.Some(k) {
+        if compiler.bir_kernel_unbox(f.kernel) is Option.Some(k) {
             put_item_text(k.sym, mut out)?
             put_le(mut out, k.max_threads.to_u64(), 4)
             put_le(mut out, k.min_blocks.to_u64(), 4)
