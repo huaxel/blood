@@ -22,6 +22,7 @@ pub struct GpuEmbedOpts {
     pub cache_dir: Option<str> = .None,
     pub cache_writable: bool = true,
     pub read_only_store: bool = false,
+    pub workspace_root: str = "",
 }
 
 pub struct GpuEmbedResult {
@@ -112,7 +113,50 @@ priv fn qv2_gpu_query_refused(why: blood.query.QueryFault) -> GpuEmbedError {
     .Refused(qv2_query_fault_text(why))
 }
 
-/// Close and compile every requested package/architecture pair, then pack the cubins into one
+/// Compile one kernel package for an AMDGCN or SPIR-V embedding target by invoking this compiler
+/// as a child process, returning the emitted HSACO/SPV bytes.
+priv fn gpu_embed_build_package(
+    opts: GpuEmbedOpts,
+    pkg: str,
+    arch: str,
+    triple: str,
+    cpu: str,
+) -> Result<Vec<u8>, str> needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+    let self_exe = match blood.drive_core.self_image_path() {
+        .Some(value) => value,
+        .None => return .Err("cannot locate the Blood compiler executable for GPU kernel embedding"),
+    }
+    let tmp = match (try blood.drive_core.scratch_work_dir("blood-gpu-embed")) {
+        .Ok(value) => value,
+        .Err(_) => return .Err("cannot create a GPU embedding scratch directory"),
+    }
+    defer { std.os.remove_all(tmp) ?? () }
+    let out_path = "$tmp/out"
+    let argv: Vec<str> = [self_exe, "build".clone(), "--release".clone(), "--target".clone(), triple.clone(), "--gpu-arch".clone(), arch.clone()]
+    if cpu != "" {
+        argv.push("--cpu".clone())
+        argv.push(cpu.clone())
+    }
+    argv.push(pkg.clone())
+    argv.push("-o".clone())
+    argv.push(out_path.clone())
+    let cmd = std.sys.argv_command(argv)
+    if opts.workspace_root != "" { std.sys.in_dir(mut cmd, opts.workspace_root.clone()) }
+    let ran = match (try std.sys.Process.run_status(cmd)) {
+        .Ok(value) => value,
+        .Err(_) => return .Err("cannot run the Blood compiler to build embedded GPU kernels for ${pkg} (${arch})"),
+    }
+    if blood.drive_core.exit_code(ran.status) != 0u32 {
+        return .Err("embedded GPU kernel build failed for ${pkg} (${arch}): ${ran.stderr}")
+    }
+    let data = match (try std.sys.Fs.read(out_path.clone())) {
+        .Ok(value) => value,
+        .Err(_) => return .Err("cannot read embedded GPU kernel output for ${pkg} (${arch})"),
+    }
+    .Ok(data)
+}
+
+/// Close and compile every requested package/architecture pair, then pack the images into one
 /// BLDGPU01 record. Query inspection is read-only and uses a cloned request and owner.
 pub fn qv2_build_gpu_images(
     owner: blood.store_v2.Session,
@@ -124,17 +168,46 @@ pub fn qv2_build_gpu_images(
     fmt: blood.diag.RenderFormat,
     verb: str,
 ) -> Result<GpuEmbedResult, GpuEmbedError> needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
-    let arches = match blood.emit.nvptx_resolve_gpu_arches(opts.cli_gpu_arch, blood.emit.NvptxArchOptions { is_cross: opts.is_cross, allow_empty: opts.allow_empty_arch }) {
-        .Ok(value) => value,
-        .Err(message) => return .Err(.Refused(message)),
+    let arches: Vec<str> = if opts.cli_gpu_arch != "" {
+        match blood.emit.gpu_parse_arch_list(opts.cli_gpu_arch) {
+            .Ok(value) => value,
+            .Err(message) => return .Err(.Refused(message)),
+        }
+    } else {
+        let env = blood.drive_core.env_text("BLOOD_GPU_ARCH")
+        if blood.drive_core.env_value_disabled(env) {
+            []
+        } else if env != "" {
+            match blood.emit.gpu_parse_arch_list(env) {
+                .Ok(value) => value,
+                .Err(message) => return .Err(.Refused(message)),
+            }
+        } else {
+            match blood.emit.nvptx_resolve_gpu_arches("", blood.emit.NvptxArchOptions { is_cross: opts.is_cross, allow_empty: opts.allow_empty_arch }) {
+                .Ok(value) => value,
+                .Err(message) => return .Err(.Refused(message)),
+            }
+        }
     }
     let result = GpuEmbedResult { arches: arches.clone() }
     for arch in arches {
+        let is_nvptx = blood.emit.nvptx_arch_ok(arch)
+        let gpu_triple: str = if is_nvptx {
+            ""
+        } else if arch.starts_with("gfx") {
+            "amdgcn-amd-amdhsa"
+        } else if arch == "spirv-vulkan" {
+            "spirv-unknown-vulkan"
+        } else {
+            arch.clone()
+        }
+        let gpu_cpu: str = if arch.starts_with("gfx") { arch.clone() } else { "" }
         let seen_syms = Map.new<str, str>()
         for pkg in pkgs {
             let matching: Vec<GpuKernelRef> = []
             for kernel in pkg.kernels {
-                if compiler.nvptx_arch_matches(kernel.arch_mask, arch) {
+                let matches = if is_nvptx { compiler.nvptx_arch_matches(kernel.arch_mask, arch) } else { kernel.arch_mask == 0u16 }
+                if matches {
                     if seen_syms.lookup(kernel.sym) is .Some(prev_pkg) {
                         return .Err(.Refused("duplicate @kernel symbol '${kernel.sym}' for $arch in packages '$prev_pkg' and '${pkg.pkg}'; give one an explicit @kernel(\"...\") name"))
                     }
@@ -143,6 +216,14 @@ pub fn qv2_build_gpu_images(
                 }
             }
             if matching.len() == 0 { continue }
+            if !is_nvptx {
+                let data = match gpu_embed_build_package(opts, pkg.pkg.clone(), arch.clone(), gpu_triple.clone(), gpu_cpu.clone()) {
+                    .Ok(value) => value,
+                    .Err(message) => return .Err(.Refused(message)),
+                }
+                result.entries.push(blood.emit.GpuImageEntry { pkg: pkg.pkg.clone(), arch: arch.clone(), data })
+                continue
+            }
             let ids: Vec<blood_core.DefId> = [kernel.id for kernel in matching]
             let product = blood.query.member_product(ids[0], .Link)
             let kreq = base_request.clone()

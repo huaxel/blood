@@ -2598,7 +2598,7 @@ priv fn test_list_conflict(
 }
 
 priv fn parse_gpu_arch_csv(verb: str, raw: str) -> str fails { CliError } {
-    match blood.emit.nvptx_parse_arch_list(raw) {
+    match blood.emit.gpu_parse_arch_list(raw) {
         .Ok(_) => raw.clone(),
         .Err(message) => fail CliError.BadOperand { verb: verb.clone(), arg: raw.clone(), want: message, refusal: true },
     }

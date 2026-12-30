@@ -80,6 +80,30 @@ pub fn nvptx_parse_arch_list(raw: str) -> Result<Vec<str>, str> {
     .Ok(out)
 }
 
+/// Whether `arch` is a GPU architecture/target selectable for host-build kernel embedding:
+/// NVPTX (`sm_*`), AMDGCN (`gfx*`), or a Vulkan SPIR-V target name.
+pub fn gpu_arch_ok(arch: str) -> bool {
+    if nvptx_arch_ok(arch) { return true }
+    if arch.starts_with("gfx") { return arch.len() > 3u64 }
+    if arch == "spirv-vulkan" { return true }
+    compiler.target_from_triple(arch) is .Some(t) && compiler.target_is_spirv(t)
+}
+
+pub fn gpu_parse_arch_list(raw: str) -> Result<Vec<str>, str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for part in raw.split(",") {
+        let arch = part.trim()
+        if arch == "" { return .Err("GPU architecture list contains an empty item") }
+        if !gpu_arch_ok(arch) {
+            return .Err("unsupported GPU architecture '$arch' (use sm_89/sm_90a/sm_100a/sm_103a/sm_120a, gfx*, or spirv-vulkan)")
+        }
+        if seen.insert(arch.clone()) { out.push(arch.clone()) }
+    }
+    if out.len() == 0u64 { return .Err("GPU architecture list is empty") }
+    .Ok(out)
+}
+
 priv fn nvptx_ptx_version_ok(version: str) -> bool {
     if version.len() != 2u64 { return false }
     let major = version.byte(0u64)

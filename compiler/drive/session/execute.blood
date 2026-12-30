@@ -1928,6 +1928,7 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
                     cache_dir: gpu_cache_dir,
                     cache_writable,
                     read_only_store: inv.read_only_store,
+                    workspace_root: root.clone(),
                 },
                 sites,
                 opts.script_source,

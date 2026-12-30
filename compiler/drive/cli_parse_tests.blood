@@ -3889,3 +3889,23 @@ test "cli_parse: build validates --wasm-stack-size syntax, bounds, target, and c
     assert has_flag_token(bh, "--wasm-stack-size")
     assert bh.contains("1048576") && bh.contains("4294901760") && bh.contains("16 MiB") && bh.contains("fixed 1 MiB emitter limit")
 }
+
+test "parse: gpu-arch accepts AMDGCN and SPIR-V embedding targets" {
+    match pa(["build", "app.main", "-o", "out", "--gpu-arch", "gfx1151,spirv-vulkan"])?.cmd {
+        Command.Build { gpu_arch, .. } => assert gpu_arch == "gfx1151,spirv-vulkan",
+        _ => assert false,
+    }
+    match blood.emit.gpu_parse_arch_list("sm_89,gfx1151,spirv-vulkan") {
+        .Ok(arches) => {
+            assert arches.len() == 3u64
+            assert arches[0u64] == "sm_89" && arches[1u64] == "gfx1151" && arches[2u64] == "spirv-vulkan"
+        },
+        .Err(_) => assert false,
+    }
+    match blood.emit.gpu_parse_arch_list("bogus") {
+        .Ok(_) => assert false,
+        .Err(_) => (),
+    }
+    let bad = try { let _ = pa(["build", "app.main", "-o", "out", "--gpu-arch", "bogus"])?; "" } catch { e => cli_error_message(e) }
+    assert bad.contains("unsupported GPU architecture 'bogus'")
+}
