@@ -1653,3 +1653,9 @@ test "build refuses directory output paths before compiling" {
         assert std.sys.Fs.exists(bin_out)?
     }
 }
+
+test "gpu embedding skips WMMA packages only for SPIR-V" {
+    assert gpu_embed_skip_spirv_wmma("spirv-vulkan", "error: gpu wmma: SPIR-V target has no cooperative-matrix lowering; build for amdgcn-amd-amdhsa")
+    assert !gpu_embed_skip_spirv_wmma("gfx1151", "no cooperative-matrix lowering")
+    assert !gpu_embed_skip_spirv_wmma("spirv-vulkan", "some other build error")
+}

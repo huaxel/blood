@@ -533,7 +533,7 @@ gfx11 16x16x16 WMMA instructions (`simd<f16, 16>` / `simd<i16, 16>` / `simd<i32,
 fragments, `simd<f32, 8>` / `simd<i32, 8>` accumulators); SPIR-V builds that use WMMA fail
 with a clear diagnostic because LLVM 22 has no cooperative-matrix lowering.
 
-Host builds with `--gpu-arch` (or `BLOOD_GPU_ARCH`) embed GPU kernels for reachable packages: `sm_*` NVPTX cubins, `gfx*` AMDGCN HSACO, or `spirv-vulkan` SPIR-V; read them with `std.gpu.embedded_image(pkg, arch)`. `gfx*` and `spirv-vulkan` entries are compiled by re-invoking the compiler on each kernel package, and SPIR-V needs LLVM 22 `llc`/`llvm-link`/`opt` plus `spirv-val` on `PATH`.
+Host builds with `--gpu-arch` (or `BLOOD_GPU_ARCH`) embed GPU kernels for reachable packages: `sm_*` NVPTX cubins, `gfx*` AMDGCN HSACO, or `spirv-vulkan` SPIR-V; read them with `std.gpu.embedded_image(pkg, arch)`. `gfx*` and `spirv-vulkan` entries are compiled by re-invoking the compiler on each kernel package, and SPIR-V needs LLVM 22 `llc`/`llvm-link`/`opt` plus `spirv-val` on `PATH`. WMMA packages are omitted from the `spirv-vulkan` entry with a warning (SPIR-V has no cooperative-matrix lowering).
 
 ## Tests
 

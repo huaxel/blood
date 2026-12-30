@@ -113,6 +113,12 @@ priv fn qv2_gpu_query_refused(why: blood.query.QueryFault) -> GpuEmbedError {
     .Refused(qv2_query_fault_text(why))
 }
 
+/// A WMMA kernel package cannot produce a SPIR-V image; when embedding multiple architectures,
+/// omit that package for SPIR-V instead of failing the whole host build.
+priv fn gpu_embed_skip_spirv_wmma(arch: str, message: str) -> bool {
+    arch == "spirv-vulkan" && message.contains("no cooperative-matrix lowering")
+}
+
 /// Compile one kernel package for an AMDGCN or SPIR-V embedding target by invoking this compiler
 /// as a child process, returning the emitted HSACO/SPV bytes.
 priv fn gpu_embed_build_package(
@@ -219,7 +225,13 @@ pub fn qv2_build_gpu_images(
             if !is_nvptx {
                 let data = match gpu_embed_build_package(opts, pkg.pkg.clone(), arch.clone(), gpu_triple.clone(), gpu_cpu.clone()) {
                     .Ok(value) => value,
-                    .Err(message) => return .Err(.Refused(message)),
+                    .Err(message) => {
+                        if gpu_embed_skip_spirv_wmma(arch, message) {
+                            result.warnings.push("skipped embedding package '${pkg.pkg}' for $arch: SPIR-V has no cooperative-matrix lowering".clone())
+                            continue
+                        }
+                        return .Err(.Refused(message))
+                    },
                 }
                 result.entries.push(blood.emit.GpuImageEntry { pkg: pkg.pkg.clone(), arch: arch.clone(), data })
                 continue

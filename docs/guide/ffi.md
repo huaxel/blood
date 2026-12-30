@@ -113,7 +113,7 @@ active, so calling vector helpers such as `std.gpu.st_f32x4` inside a per-lane b
 inactive lanes undefined. `k_rms8`, `k_absmax8`, `k_q8`, and `k_escape8` match CPU output
 bit-for-bit on lavapipe.
 
-Host builds embed compiled GPU kernels for packages reachable from the build entry when `--gpu-arch` (or `BLOOD_GPU_ARCH`) names their target: NVPTX `sm_*` architectures as cubins, AMDGCN `gfx*` architectures as HSACO (`--target amdgcn-amd-amdhsa --cpu <arch>`), or `spirv-vulkan` as SPIR-V (requires LLVM 22 `llc`/`llvm-link`/`opt` and `spirv-val` on `PATH`). Read them with `std.gpu.has_embedded_images()`, `std.gpu.embedded_images()`, and `std.gpu.embedded_image(pkg, arch)`; AMDGCN/SPIR-V images are built by re-invoking the compiler on each kernel package. Multiple comma-separated architectures embed one table with each entry.
+Host builds embed compiled GPU kernels for packages reachable from the build entry when `--gpu-arch` (or `BLOOD_GPU_ARCH`) names their target: NVPTX `sm_*` architectures as cubins, AMDGCN `gfx*` architectures as HSACO (`--target amdgcn-amd-amdhsa --cpu <arch>`), or `spirv-vulkan` as SPIR-V (requires LLVM 22 `llc`/`llvm-link`/`opt` and `spirv-val` on `PATH`). Read them with `std.gpu.has_embedded_images()`, `std.gpu.embedded_images()`, and `std.gpu.embedded_image(pkg, arch)`; AMDGCN/SPIR-V images are built by re-invoking the compiler on each kernel package. Multiple comma-separated architectures embed one table with each entry; a package that uses WMMA is omitted from the `spirv-vulkan` entry with a warning because SPIR-V has no cooperative-matrix lowering.
 
 ## WebAssembly
 
