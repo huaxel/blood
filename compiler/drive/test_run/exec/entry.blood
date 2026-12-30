@@ -1089,7 +1089,7 @@ priv fn k2_test_checkout_once(
         }
         .Some(move roots)
     } else { .None }
-    let ws_has_kernel = for d in decls {
+    let ws_has_kernel = for d in held.decls.view_of() {
         if d.is_kernel { break true }
     } else { false }
     // The direct closure must be part of the target *before* the runtime roots extend it:
@@ -1194,7 +1194,7 @@ priv fn k2_test_checkout_once(
     let gpu_warnings: Vec<str> = []
     if ws_has_kernel && !req.list && system_fs {
         let entry_paths: Vec<str> = [pick.path.clone() for pick in selection.plan.picks]
-        let gpu_pkgs = qv2_collect_gpu_kernel_pkgs(mut owner, decls.view_of(), program, entry_paths.view_of())?
+        let gpu_pkgs = qv2_collect_gpu_kernel_pkgs(mut owner, held.decls.view_of(), program, entry_paths.view_of())?
         if gpu_pkgs.len() != 0 {
             let gpu_cache_dir: Option<str> = if inv.read_only_store || run_mode is .Cold {
                 .None
