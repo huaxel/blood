@@ -307,7 +307,8 @@ priv struct PkgZeroTestFixture {
 }
 
 /// Builds an isolated Git repo and fake `blood` binary for `run_ci_pkg_tests` zero-test-gate tests.
-/// `--list` emits `bdev.cat_ok` (for `packages_tests.blood`), `bdev.ui_ok` (for `ui_tests.blood`),
+/// `--list` emits `bdev.cat_ok` (for `packages_tests.blood`), `bdev.skill_ok` (for
+/// `skill_tests.blood`), `bdev.ui_ok` (for `ui_tests.blood`),
 /// and `demo.a` (for `pkg/demo/`) for every matching target in the invocation, and exits 2 with
 /// `no matching tests` when none match; execution logs argv and echoes each requested test name.
 priv fn pkg_test_make_zero_fixture(tmp: str, members_text: str) -> PkgZeroTestFixture
@@ -332,6 +333,7 @@ priv fn pkg_test_make_zero_fixture(tmp: str, members_text: str) -> PkgZeroTestFi
     s.push("\\\"observation\\\":$$2}\"\n  n=$$((n + 1))\n}\n")
     s.push("case \"$$args\" in\n  *\"--list\"*)\n")
     s.push("    case \"$$args\" in *\"packages_tests.blood\"*) add bdev.cat_ok null ;; esac\n")
+    s.push("    case \"$$args\" in *\"skill_tests.blood\"*) add bdev.skill_ok null ;; esac\n")
     s.push("    case \"$$args\" in *\"ui_tests.blood\"*) add bdev.ui_ok null ;; esac\n")
     s.push("    case \"$$args\" in *\"pkg/demo/\"*) add demo.a null ;; esac\n")
     s.push("    if [ \"$$n\" -eq 0 ]; then\n")
@@ -343,7 +345,7 @@ priv fn pkg_test_make_zero_fixture(tmp: str, members_text: str) -> PkgZeroTestFi
     s.push("\"failed\":0,\"exit_code\":0,\"choices\":[%s],\"refusals\":[]}\\n' ")
     s.push("\"$$n\" \"$$n\" \"$$choices\"\n    ;;\n  *)\n")
     s.push("    printf '%s\\n' \"$$args\" >> ${qlog}\n")
-    s.push("    for t in bdev.cat_ok bdev.ui_ok demo.a; do\n")
+    s.push("    for t in bdev.cat_ok bdev.skill_ok bdev.ui_ok demo.a; do\n")
     s.push("      case \"$$args\" in *\"$$t\"*) add \"$$t\" '{\"stop\":\"Complete\"}' ;; esac\n")
     s.push("    done\n")
     s.push("    printf '{\"ok\":true,\"listing\":false,\"picked\":%d,\"passed\":%d,")
@@ -476,4 +478,76 @@ test "pkg_walk_manifests rejects non-regular entries and does not recurse into p
         let bad_m = pkg_test_assert_reject("pkg/bad/package.blood: not a regular file")
         assert bad_m.len() == 1u64 && bad_m[0].name == "alpha"
     }
+}
+
+test "PKG_CATALOG_KEYWORDS is sorted, unique, lowercase ASCII, and matches live pkg/" {
+    let prev_key: str = ""
+    for (key, raw) in PKG_CATALOG_KEYWORDS {
+        assert key.len() > 0u64
+        if prev_key.len() > 0u64 {
+            assert std.text.cmp(prev_key, key) is .Less
+        }
+        prev_key = key.clone()
+        assert raw.len() > 0u64
+        let prev_tok: str = ""
+        for tok in raw.split(",") {
+            assert tok.len() > 0u64
+            for i in 0u64..tok.len() {
+                let b: u8 = tok.byte(i)
+                assert std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) || b == '-'
+            }
+            if prev_tok.len() > 0u64 {
+                assert std.text.cmp(prev_tok, tok) is .Less
+            }
+            prev_tok = tok.clone()
+        }
+    }
+    provide { std.sys.SystemFs } {
+        let assert .Ok(root) = guide_tests_repo_root()
+        let errs: Vec<str> = []
+        let (manifests, _): (Vec<PkgManifestEntry>, Vec<str>) = pkg_collect_manifests("gen-packages", root, mut errs)
+        assert errs.len() == 0u64
+        let known: std.BTreeSet<str> = std.BTreeSet.new()
+        for m in manifests {
+            if !pkg_catalog_is_excluded(m.name) { let _ = known.insert(m.name.clone()) }
+        }
+        for (key, _) in PKG_CATALOG_KEYWORDS {
+            assert known.contains(key)
+        }
+    }
+}
+
+test "sig_render_tree emits # package markers for pkg/ and ignores them in api-diff" {
+    provide { std.sys.MemFs } {
+        pkg_test_write_pkg("/r/pkg/alpha", "alpha", "    caps: []\n")?
+        pkg_test_write_pkg("/r/pkg/alpha/child", "alpha.child", "    caps: []\n")?
+        pkg_test_write("/r/pkg/alpha/a.blood", "namespace alpha\npub trait Render {}\nimpl Render for () {}\n")?
+        pkg_test_write("/r/pkg/alpha/child/m.blood", "namespace alpha.demo\npub fn main() -> u8 { 0u8 }\n")?
+        pkg_test_write("/r/pkg/alpha/empty.blood", "namespace alpha\npriv fn hidden() {}\n")?
+        pkg_test_write("/r/pkg/alpha/z.blood", "namespace alpha\npub const Z: u64 = 1u64\n")?
+        pkg_test_write("/r/pkg/orphan/o.blood", "namespace orphan\npub fn loose() {}\n")?
+
+        let assert .Ok(out) = sig_render_tree("/r", "pkg", [])
+        assert out.has_entries
+        assert out.errs.len() == 0u64
+        let body: str = out.text
+        assert body.contains("# package alpha\ntrait alpha.Render\nimpl alpha.Render for ()\n# package alpha.child\nfn alpha.demo.main() -> u8\n# package alpha\nconst alpha.Z: u64 = 1u64\n# package\nfn orphan.loose()\n")
+        assert ci_api_validate_snapshot("pkg.sig", body) is .Ok(())
+        let unmarked: str = "trait alpha.Render\nimpl alpha.Render for ()\nfn alpha.demo.main() -> u8\nconst alpha.Z: u64 = 1u64\nfn orphan.loose()\n"
+        assert diff_signatures([unmarked], [body]) == "# api-diff: 0 removed, 0 changed, 0 added\n"
+
+        // Empty-only pkg tree does not emit markers or set has_entries.
+        pkg_test_write_pkg("/e/pkg/only", "only", "    caps: []\n")?
+        pkg_test_write("/e/pkg/only/p.blood", "namespace only\npriv fn x() {}\n")?
+        let assert .Ok(empty_out) = sig_render_tree("/e", "pkg", [])
+        assert !empty_out.has_entries
+        assert !empty_out.text.contains("# package")
+
+        // Malformed enclosing package.blood fails closed.
+        pkg_test_write("/b/pkg/bad/package.blood", "Package { name: \"bad/name\" }\n")?
+        pkg_test_write("/b/pkg/bad/a.blood", "namespace bad\npub fn f() {}\n")?
+        assert sig_render_tree("/b", "pkg", []) is .Err(_)
+    }
+    // `html` is not a sanitizer and must never advertise `sanitize`.
+    assert !pkg_catalog_keywords_for("html").contains("sanitize")
 }

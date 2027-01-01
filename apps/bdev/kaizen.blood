@@ -36,7 +36,7 @@ pub struct KaizenTally {
 priv const KAIZEN_LEAK_EXCLUDES: [str; 6] = [
     ":(exclude)apps/bdev/release/check.blood",
     ":(exclude)apps/bdev/release_check_tests.blood",
-    ":(exclude)tools/release-readme-test.sh",
+    ":(exclude)apps/bdev/release_readme_tests.blood",
     ":(exclude)apps/blood-image/fixtures/jpeg/LICENSE-JPEG-DECODER-APACHE",
     ":(exclude).github/release/push-aur.sh",
     ":(exclude).github/release/push-homebrew.sh",
@@ -440,10 +440,6 @@ priv fn kz_is_regular_file(path: str) -> bool needs { std.sys.Fs } {
     kz_lstat(path) is .Ok(.Some(st)) && st.kind == std.sys.FileKind.File
 }
 
-/// Whether `path` (following symlinks) is a directory (`[ -d p ]`).
-priv fn kz_is_dir(path: str) -> bool needs { std.sys.Fs } {
-    kz_stat(path) is .Some(st) && st.kind == std.sys.FileKind.Dir
-}
 
 priv fn kz_read(path: str) -> Option<str> needs { std.sys.Fs } {
     try {

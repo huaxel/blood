@@ -951,8 +951,8 @@ pub fn gpu_images_object(target: str, record: [u8], cfg: EmitConfig, objs_dir: s
         bytes_hex,
         shared: [],
     }
-    let obj_name = emit_shard_obj_name(cfg.cc, unit.bytes_hex)
-    let obj = emit_obj_path(objs_dir, cfg.cc, unit.bytes_hex)
+    let obj_name = emit_shard_obj_name_at(cfg.cc, unit.bytes_hex, emit_unit_opt_level(unit, cfg.cc))
+    let obj = "$objs_dir/$obj_name"
     let mini = EmitPlan { target: target.clone(), units: [unit], hits: 0, renders: 1 }
     let objs_fd: std.os.DirFd = emit_ensure_real_dir(objs_dir)?
     defer std.os.DirFd.close_quiet(move objs_fd)

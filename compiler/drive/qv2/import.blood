@@ -61,6 +61,9 @@ struct ImportSites {
     origin: CheckoutTextOrigin = .Local
     library: StdOverlay = StdOverlay {}
     sources: Map<blood_core.DefName, compiler.UnitSource> = Map.new()
+    /// Cached per-definition `.Traps` digests loaded from and saved to [[CheckoutState]].
+    /// Kept `pub` because cross-namespace tests construct `ImportSites {}` directly.
+    pub trap_digests: Option<CheckoutTrapDigests> = .None
     reuse: Option<(blood_core.ContentDigest, Vec<blood.query.RuntimeRoot>)> = .None
     /// Payload slot `reuse` was loaded from (`Accepted` or `Staged`).
     reuse_slot: CatalogSlot = .Accepted
@@ -86,7 +89,7 @@ struct ImportSites {
     /// `checkout_file_candidates`) rather than the full catalog, so callers skip re-caching it.
     /// Kept `pub` because cross-namespace tests construct `ImportSites {}` directly.
     pub registry_is_subset: bool = false
-    /// Verified `blood.drive.catalog.v10` framed bytes retained when an accepting command reuses
+    /// Verified `blood.drive.catalog.v11` framed bytes retained when an accepting command reuses
     /// `Staged`, so publishing promotes them into `checkout.pack` without relying on
     /// `staged-checkout.pack` surviving a concurrent staged writer.
     reuse_bytes: Option<Vec<u8>> = .None
@@ -1399,10 +1402,10 @@ priv fn qv2_private(move form: blood.ingest.SlotForm, d: ImportDecl) -> blood.in
     let draft = blood.ingest.hydrate_slot_draft(move form, d.binding.targets)
         ?? fail ImportFault.Malformed("invalid private declaration ${d.name.label}")
     draft.def.kind = match move draft.def.kind {
-        .Service { origin: _, ops, shareable, default_layer, defaults, attrs } =>
-            .Service { origin, ops, shareable, default_layer, defaults, attrs }
-        .Trait { origin: _, type_params, ops, deriver_fn, attrs, uses, outputs, forward_derives, attr_owner, expand_derives, defaults } =>
-            .Trait { origin, type_params, ops, deriver_fn, attrs, uses, outputs, forward_derives, attr_owner, expand_derives, defaults }
+        .Service { origin: _, ops, shareable, sealed, default_layer, defaults, attrs } =>
+            .Service { origin, ops, shareable, sealed, default_layer, defaults, attrs }
+        .Trait { origin: _, type_params, ops, deriver_fn, attrs, uses, outputs, forward_derives, attr_owner, expand_derives, defaults, sealed } =>
+            .Trait { origin, type_params, ops, deriver_fn, attrs, uses, outputs, forward_derives, attr_owner, expand_derives, defaults, sealed }
         _ => fail ImportFault.Malformed("invalid nominal tag for ${d.name.label}")
     }
     let sealed = blood.ingest.seal_bound_draft(move draft)

@@ -27,7 +27,7 @@ The compiler reads every target from `TARGET_PROFILES` in
 | `visionos-sim-arm64` | `arm64-apple-xros1.1-simulator` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK) |
 | `watchos-arm64` | `arm64-apple-watchos26.0` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK; 26.0+ only) |
 | `watchos-sim-arm64` | `arm64-apple-watchos10.4-simulator` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK) |
-| `android-arm64` | `aarch64-unknown-linux-android28` | `exe`, `cdylib`, `dylib`, `ir` | Cross-compile (Android NDK API 28+, no `staticlib`) |
+| `android-arm64` | `aarch64-unknown-linux-android28` | `exe`, `cdylib`, `staticlib`, `dylib`, `ir` | Cross-compile (NDK API 28+) |
 | `amdgcn-amdhsa` | `amdgcn-amd-amdhsa` | `exe`, `ir` | AMDGCN GPU code object / HSACO; `@kernel` + `std.gpu` (wave ops, gfx11 f16/bf16/i8 WMMA); pick the GPU with `--cpu` (e.g. `gfx1151`); needs ROCm Clang and `ld.lld` |
 | `spirv-vulkan` | `spirv-unknown-vulkan` | `exe`, `ir` | Vulkan SPIR-V compute module (also accepts `spirv64-unknown-vulkan` and `spirv1.6-unknown-vulkan1.3-compute`); `@kernel` + `std.gpu`; slices, checked arithmetic/casts/NaN lowered, `simd<T, N>` lane lowering, device traps via `std.gpu.set_trap_flag`; WMMA fails closed (no cooperative-matrix lowering); float ops marked `NoContraction`, f32 `/` and `sqrt` lowered to exact f64 helpers (`Float64` capability); needs LLVM 22 `llc`, `llvm-link`, and `opt` plus `spirv-val` on `PATH` |
 
@@ -38,11 +38,11 @@ GPU kernel packages must declare `ffi: Ffi {}` in `package.blood`; `@kernel` and
 - **WebAssembly aliases:** `wasm32` maps to `wasm32-unknown-unknown`; `wasi` and `wasip1` map to `wasm32-wasip1`.
 - **Linux triples:** Vendor tokens from `clang -dumpmachine`, `amd64`, and `arm64` are accepted.
 - **Apple triples:** Omitted or newer versions normalize to the floor (macOS 15.0 / `darwin24`); lower `macos`/`macosx`, `darwin<N>` and Apple app versions are refused. Override macOS with `MACOSX_DEPLOYMENT_TARGET` ([defaults](blood-defaults.md#macos-version)). `arm64_32`, `arm64e` and 32-bit Apple targets are unsupported.
-- **Android triples:** `android` defaults to API 28; `android<N>` is accepted for `N >= 28`. Set `ANDROID_NDK_HOME`, `ANDROID_HOME` or `BLOOD_CC` when linking.
+- **Android triples:** `android` defaults to API 28; `android<N>` is accepted for `N >= 28`. Set `ANDROID_NDK_HOME`, `ANDROID_HOME` or `BLOOD_CC` to build.
 
 ## Notes
 
-- `staticlib` works only for arm64 Apple and Linux ELF (glibc/musl) targets.
+- `staticlib` works for arm64 Apple and Linux/Android ELF targets (glibc, musl, Bionic).
 - Linux glibc cross-builds: if Clang lacks a sysroot, set `BLOOD_CC` to a wrapper named `clang` or `<triple>-clang` (no `.sh` suffix) passing `--target=<triple> --sysroot=<dir>` (optional `-B<gcc-dir>`).
 - Linux musl isolates `c_sources` via `-nostdlibinc -isystem` (`musl-dev`, native musl, or `BLOOD_MUSL_SYSROOT`); `--emit ir` is host-free.
 - Apple app targets (iOS, Mac Catalyst, tvOS, visionOS, watchOS) emit only `staticlib` and `ir`.

@@ -658,6 +658,7 @@ priv struct CheckoutEditDraft {
     edits: Vec<blood_core.EditOp>
     born_decls: Vec<V2Decl>
     priv removed_lins: Set<blood.ingest.Lineage>
+    priv file_refs: Option<Vec<blood.ingest.FileSurfaceRefs>>
 }
 
 @derive(Copy, Eq)
@@ -1046,6 +1047,33 @@ priv fn qv2_all_units_in_files(
 ) -> bool {
     for unit in units { if !files.contains(unit.path) { return false } }
     true
+}
+
+/// Carry a prior `Present` v5 `refs_section` forward across a catalog-changing incremental edit,
+/// reusing `prior_refs` when `.NeedsRefs` already authenticated it and reading lazily once
+/// otherwise. Fails closed to `.None` (`Absent`) on missing, mismatched, or malformed inputs.
+priv fn qv2_carry_catalog_refs(
+    cache_dir: str,
+    slot: CatalogSlot,
+    digest: blood_core.ContentDigest,
+    move prior_refs: Option<Vec<u8>>,
+    move file_refs: Option<Vec<blood.ingest.FileSurfaceRefs>>,
+    edited_paths: Set<str>,
+    op_count: u64,
+    files: Map<str, blood_core.ContentDigest>,
+) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let .Some(updated) = move file_refs else { return .None }
+    if updated.len() != op_count || updated.len() != edited_paths.len() { return .None }
+    for r in updated {
+        if !edited_paths.contains_str(r.path) { return .None }
+        let want = files.get_cloned_str(r.path)?
+        if want != blood.query.as_digest(r.digest) { return .None }
+    }
+    let prior = match move prior_refs {
+        .Some(sec) => move sec
+        .None => catalog_index_read_refs(cache_dir, slot, digest)?
+    }
+    catalog_refs_merge(prior.view_of(), move updated)
 }
 
 priv fn qv2_bump_def_ref(mut counts: Map<blood_core.DefId, i64>, target: blood_core.DefId) {
@@ -1499,10 +1527,14 @@ priv fn checkout_edit_build_draft(
             edits.push(.DeleteDef(removed_ids[i]))
         }
     }
+    // Take delta-only file refs before `capture` so `edited.catalog_refs` never holds a partial
+    // section; `checkout_edit_finish` merges them into the prior `Present` section on republish.
+    let file_refs = cand.take_file_refs()
     edited.capture(move cand)
     .Some(CheckoutEditDraft {
         edited: move edited, edits: move edits,
         born_decls: move born_decls, removed_lins: move removed_lins,
+        file_refs: move file_refs,
     })
 }
 
@@ -1804,6 +1836,7 @@ priv fn checkout_edit_finish(
         if (demand is .Source || demand is .LazySource) && !checkout_text_restore(request.cache_dir, old.policy, digest, demand, lib, std_cache, delta_files, files, mut fresh) { return .Fallback }
         sites = move fresh
         sites.sources = move state.sources
+        sites.trap_digests = move state.trap_digests
         sites.reuse = .Some((digest, move runtime))
         sites.reuse_slot = slot
         sites.reuse_backing = move std_backing
@@ -1902,7 +1935,9 @@ priv fn checkout_edit_finish(
         fallback = saved_fallback
         return .Fallback
     }
-    let CheckoutEditDraft { edited, edits, born_decls, removed_lins } = match move draft_out {
+    let CheckoutEditDraft {
+        edited, edits, born_decls, removed_lins, file_refs,
+    } = match move draft_out {
         .Draft(d) => move d
         .NeedsFullDecls => return .Fallback
         .Faults { faults, cascade } => {
@@ -1942,8 +1977,13 @@ priv fn checkout_edit_finish(
     }
     let catalog_changed = born_decls.len() != 0 || removed_lins.len() != 0
     let refs_admitted = false
+    let prior_refs: Option<Vec<u8>> = .None
+    let edited_paths = Set.new<str>()
+    let has_mounted = frame_base is .Some(_)
+        || std_backing.dir() is .Some(_)
+        || lib.paths.len() != 0 || lib.packages.len() != 0
     if catalog_changed {
-        let edited_paths = qv2_edited_paths(delta_files)
+        edited_paths = qv2_edited_paths(delta_files)
         if !qv2_mounted_delta_ok(lib, delta_files, edited_paths) {
             return .Fallback
         }
@@ -1954,8 +1994,6 @@ priv fn checkout_edit_finish(
                 .Fresh => ()
                 .Reject => return .Fallback
                 .NeedsRefs => {
-                    let has_mounted = frame_base is .Some(_)
-                        || lib.paths.len() != 0 || lib.packages.len() != 0
                     if !has_frozen || saw_corrupt_index || has_mounted { return .Fallback }
                     for d in decls {
                         if !edited_paths.contains_str(d.path)
@@ -1974,6 +2012,7 @@ priv fn checkout_edit_finish(
                         return .Fallback
                     }
                     refs_admitted = true
+                    prior_refs = .Some(move refs_sec)
                 }
             }
         }
@@ -2022,9 +2061,22 @@ priv fn checkout_edit_finish(
         edited.origin = .Incomplete
         edited.prior_text_catalog = .Some((digest, slot))
     }
+    let may_publish_catalog = catalog_changed && restore is .Source
+        && !(cmd is .Test { .. } || cmd is .Bench { .. })
+    let carried_refs: Option<Vec<u8>> = if may_publish_catalog && rule is .WhenClean
+        && has_frozen && !saw_corrupt_index && !has_mounted
+    {
+        qv2_carry_catalog_refs(
+            request.cache_dir, slot, digest, move prior_refs, move file_refs,
+            edited_paths, delta_files.ops.len(), files,
+        )
+    } else {
+        .None
+    }
     for path in move touched { let _ = changed.insert(path) }
     sites = move edited
     sites.sources = move state.sources
+    sites.catalog_refs = move carried_refs
     sites.refs_admitted = refs_admitted
     if !catalog_changed {
         sites.reuse = .Some((digest, move runtime))
@@ -2034,6 +2086,9 @@ priv fn checkout_edit_finish(
             sites.reuse_bytes = .Some(move raw)
         }
         sites.held_checkout = held_checkout
+        if kept is .None && move state.trap_digests is .Some(td) {
+            sites.trap_digests = .Some(trap_digests_evict_changed(move td, old.units.view_of(), changed))
+        }
         if move scoped_sub is .Some(sub) && decls.len() == 0 && !used_file_candidates && !saw_corrupt_index {
             sites.registry_is_subset = true
             registry = []
@@ -2287,42 +2342,85 @@ fn qv2_admit_checkout_with(mut disk: blood.drive_core.Disk, inv: CliInvocation, 
     )?
 }
 
-priv fn qv2_admit_and_stage_checkout_tracked(
+priv struct AdmitStageOpts {
+    priv stage_target: blood.query.CloseTarget
+    priv reset_policy: BackingResetPolicy
+    priv image: Option<blood.Hash>
+    priv head_roots: Vec<blood.drive_core.PkgMemberKey>
+    priv pre_program: Option<blood.drive_core.PkgProgram> = .None
+    priv pre_stats: Option<AdmitStats> = .None
+}
+
+priv struct AdmitCoreOpts {
+    priv demand: CheckoutTextUse
+    priv stage_cold_target: Option<blood.query.CloseTarget>
+    priv reset_policy: BackingResetPolicy
+    priv image: Option<blood.Hash>
+    priv head_roots: Vec<blood.drive_core.PkgMemberKey>
+    priv pre_program: Option<blood.drive_core.PkgProgram> = .None
+    priv pre_stats: Option<AdmitStats> = .None
+}
+
+/// Run `qv2_admit_checkout_core_typed`, fetching strictly-missing locked dependencies once and
+/// retrying when `pkg_auto_fetch_policy` permits. Kept outside `qv2_admit_checkout` so its query
+/// stage-ID closure stays unchanged. Fails with `MissingLockedDeps` when a missing-dep miss (or an
+/// attempted fetch failure) remains unresolved, so callers can avoid a duplicate fallback fetch.
+priv fn admit_checkout_with_auto_fetch(
     mut disk: blood.drive_core.Disk, inv: CliInvocation, root: str, mut lib: QueryStd,
     mut owner: blood.store_v2.Session, mut q: blood.query.QueryRequest,
     mut prof: blood.drive_core.RunProfile, mut phase: blood.drive_core.ProfileSpan,
-    move stage_target: blood.query.CloseTarget, test_args: [K2TargetArg],
-    reset_policy: BackingResetPolicy, mut reset_uncertain: bool,
-    image: Option<blood.Hash> = .None,
+    test_args: [K2TargetArg], mut core_opts: AdmitCoreOpts, mut reset_uncertain: bool,
 ) -> K2PreparedCheckout
 needs { std.os.Libc, std.sys.Fs, std.sys.Process }
-fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal } {
-    let stage_slot: Option<blood.query.CloseTarget> = .Some(move stage_target)
+fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal, MissingLockedDeps } {
     try {
         qv2_admit_checkout_core_typed(
             mut disk, inv, root, mut lib, mut owner, mut q, mut prof, mut phase,
-            .LazySource, mut stage_slot, test_args, reset_policy, mut reset_uncertain, image,
+            test_args, mut core_opts, mut reset_uncertain,
         )?
     } catch {
         MissingLockedDeps { text } => {
             if !(pkg_auto_fetch_policy(inv, lib.frozen) is .MissingLocked) || !disk.is_system() {
-                fail HostRefusal { text }
+                fail MissingLockedDeps { text }
             }
             match pkg_auto_fetch_locked(root) {
                 .Ok(true) => ()
-                .Ok(false) => fail HostRefusal { text }
-                .Err(why) => fail HostRefusal { text: "package.lock: $why" }
+                .Ok(false) => fail MissingLockedDeps { text }
+                .Err(why) => fail MissingLockedDeps { text: "package.lock: $why" }
             }
-            try {
-                qv2_admit_checkout_core_typed(
-                    mut disk, inv, root, mut lib, mut owner, mut q, mut prof, mut phase,
-                    .LazySource, mut stage_slot, test_args, reset_policy, mut reset_uncertain, image,
-                )?
-            } catch {
-                MissingLockedDeps { text: again } => fail HostRefusal { text: again }
-                _ => ?
-            }
+            qv2_admit_checkout_core_typed(
+                mut disk, inv, root, mut lib, mut owner, mut q, mut prof, mut phase,
+                test_args, mut core_opts, mut reset_uncertain,
+            )?
         }
+        _ => ?
+    }
+}
+
+priv fn admit_and_stage_checkout_scoped(
+    mut disk: blood.drive_core.Disk, inv: CliInvocation, root: str, mut lib: QueryStd,
+    mut owner: blood.store_v2.Session, mut q: blood.query.QueryRequest,
+    mut prof: blood.drive_core.RunProfile, mut phase: blood.drive_core.ProfileSpan,
+    test_args: [K2TargetArg], move opts: AdmitStageOpts, mut reset_uncertain: bool,
+) -> K2PreparedCheckout
+needs { std.os.Libc, std.sys.Fs, std.sys.Process }
+fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal } {
+    let core_opts = AdmitCoreOpts {
+        demand: .LazySource,
+        stage_cold_target: .Some(move opts.stage_target),
+        reset_policy: opts.reset_policy,
+        image: opts.image,
+        head_roots: move opts.head_roots,
+        pre_program: move opts.pre_program,
+        pre_stats: move opts.pre_stats,
+    }
+    try {
+        admit_checkout_with_auto_fetch(
+            mut disk, inv, root, mut lib, mut owner, mut q, mut prof, mut phase,
+            test_args, mut core_opts, mut reset_uncertain,
+        )?
+    } catch {
+        MissingLockedDeps { text } => fail HostRefusal { text }
         _ => ?
     }
 }
@@ -2469,11 +2567,13 @@ priv fn qv2_admit_checkout_core(
 ) -> K2PreparedCheckout
 needs { std.os.Libc, std.sys.Fs, std.sys.Process }
 fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal } {
-    let stage_slot = move stage_cold_target
+    let core_opts = AdmitCoreOpts {
+        demand, stage_cold_target, reset_policy, image, head_roots: [],
+    }
     try {
         qv2_admit_checkout_core_typed(
             mut disk, inv, root, mut lib, mut owner, mut q, mut prof, mut phase,
-            demand, mut stage_slot, test_args, reset_policy, mut reset_uncertain, image,
+            test_args, mut core_opts, mut reset_uncertain,
         )?
     } catch {
         MissingLockedDeps { text } => fail HostRefusal { text }
@@ -2485,28 +2585,56 @@ priv fn qv2_admit_checkout_core_typed(
     mut disk: blood.drive_core.Disk, inv: CliInvocation, root: str, mut lib: QueryStd,
     mut owner: blood.store_v2.Session, mut q: blood.query.QueryRequest,
     mut prof: blood.drive_core.RunProfile, mut phase: blood.drive_core.ProfileSpan,
-    demand: CheckoutTextUse, mut stage_cold_target: Option<blood.query.CloseTarget>,
-    test_args: [K2TargetArg], reset_policy: BackingResetPolicy, mut reset_uncertain: bool,
-    image: Option<blood.Hash> = .None,
+    test_args: [K2TargetArg], mut opts: AdmitCoreOpts, mut reset_uncertain: bool,
 ) -> K2PreparedCheckout
 needs { std.os.Libc, std.sys.Fs, std.sys.Process }
 fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal, MissingLockedDeps } {
+    let demand = opts.demand
+    let reset_policy = opts.reset_policy
+    let image = opts.image
     let oracle = blood.drive.admit.OracleMode.from_cache(q.mode)
     let policy = if inv.read_only_store { blood.drive.admit.AdmitPolicy.frozen(oracle) }
-        else if stage_cold_target is .Some { blood.drive.admit.AdmitPolicy.stage(oracle) }
+        else if opts.stage_cold_target is .Some { blood.drive.admit.AdmitPolicy.stage(oracle) }
         else { blood.drive.admit.AdmitPolicy.ephemeral(oracle) }
     if policy.is_frozen() { lib.frozen = true }
     let reuse = policy.is_incremental()
-    let loaded_stats = admit_load_stats(mut disk, q.cache_dir, root, policy)
+    let open_head = owner.head_id()
+    let loaded_stats = match std.mem.replace<Option<AdmitStats>>(mut opts.pre_stats, .None) {
+        .Some(saved) => saved
+        .None => if open_head is .Pkg(_) && !(q.index is .Selection) {
+            admit_load_stats(mut disk, head_cache_dir(inv.db, .Default), root, policy)
+        } else {
+            admit_load_stats(mut disk, q.cache_dir, root, policy)
+        }
+    }
     let reuse_stats = loaded_stats.reuse
     let path = move loaded_stats.path
     let key = loaded_stats.key
     let stats = move loaded_stats.cache
     let disc_image: Option<blood.Hash> = if policy.is_frozen() || lib.frozen || !reuse { .None } else { image }
-    let program = match checkout_discover_with_manifest_typed(mut disk, root, mut stats, reuse_stats, qv2_wants_tests(inv.cmd, inv.read_only_store), false, disc_image) {
-        .Ok(found) => found.program
-        .Err(.MissingLocked { text, .. }) => fail MissingLockedDeps { text }
-        .Err(.Refused { text, .. }) => fail HostRefusal { text }
+    let program = match std.mem.replace<Option<blood.drive_core.PkgProgram>>(
+        mut opts.pre_program, .None,
+    ) {
+        .Some(saved) => saved
+        .None => match checkout_discover_with_manifest_typed(
+            mut disk, root, mut stats, reuse_stats,
+            qv2_wants_tests(inv.cmd, inv.read_only_store), false, disc_image,
+        ) {
+            .Ok(found) => found.program
+            .Err(.MissingLocked { text, .. }) => fail MissingLockedDeps { text }
+            .Err(.Refused { text, .. }) => fail HostRefusal { text }
+        }
+    }
+    let unstaged_members: Vec<str> = []
+    if !(open_head is .Default) {
+        let verb = query_v2_verb(inv.cmd)
+        match move filter_program_for_head(move program, opts.head_roots.view_of(), verb) {
+            .Ok((filtered, omitted)) => {
+                program = move filtered
+                unstaged_members = move omitted
+            }
+            .Err(refusal) => fail refusal
+        }
     }
     if lib.mount(mut program) is .Some(reason) { fail HostRefusal { text: reason } }
     if lib.paths.len() != 0 { q.upstream = .Some(lib.key) }
@@ -2528,6 +2656,9 @@ fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal,
         owner_reset = outcome.reset
         backing_readiness = outcome.readiness
         if owner_reset is .Uncertain { reset_uncertain = true }
+        if owner_reset is .Changed && disk.is_system() && !(open_head is .Default) {
+            check_head_cache_dir(inv.db, open_head, .CreateMissing)?
+        }
     }
     if backing_readiness is .NeedsCheck && admit_require_backing_ready(owner) is .Err(err) {
         fail HostRefusal { text: admit_open_error_text(err, owner.dir()) }
@@ -2564,9 +2695,11 @@ fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal,
             matched_seal = seal
         }
         .Rejected { faults, cascade } => {
+            let hinted = enrich_unstaged_member_hints(
+                enrich_migration_hints(disk, .Rejected(move faults)), unstaged_members.view_of(),
+            )
             let text = qv2_import_text(
-                enrich_migration_hints(disk, .Rejected(move faults)), capture.delta, .Compact,
-                inv.errors, fold_loads, cascade,
+                hinted, capture.delta, .Compact, inv.errors, fold_loads, cascade,
             )
             fail HostRefusal { text }
         }
@@ -2575,15 +2708,23 @@ fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal,
         }
         .Miss { bodies, .. } => { fallback_bodies = bodies }
     }
-    let can_stage = stage_cold_target is .Some && !inv.read_only_store && q.index is .BranchGreen &&
-        policy.store_cap() is .Some && policy.write_cap() is .Some && q.cache_dir == k2_cache_dir(inv.db)
+    let head = owner.head_id()
+    let can_stage = opts.stage_cold_target is .Some && !inv.read_only_store
+        && q.index is .BranchGreen &&
+        policy.store_cap() is .Some && policy.write_cap() is .Some &&
+        q.cache_dir == head_cache_dir(inv.db, head)
     let fallback_held: Option<blood_core.ContentDigest> =
         if can_stage && !was_cold && (patch is .None || sites.reuse is .None) {
-            staged_fallback_digest(inv.db, pre_edit_pin, fallback)
+            staged_fallback_digest(inv.db, pre_edit_pin, fallback, head)
         } else { .None }
     let fallback_staged = fallback_held is .Some
     let staged_overlay: Option<CatalogImage> = .None
     if patch is .None {
+        if !policy.is_frozen() {
+            if admit_seed_default_std_genesis(mut owner) is .Err(f) {
+                fail HostRefusal { text: qv2_query_fault_text(f) }
+            }
+        }
         patch = lib.overlay(mut disk, root, cache, inv.cmd, mut owner, capture.delta, q.workers, program.names, mut decls, mut sites, capture.test_paths)
         if patch is .Some {
             admit_path = "overlay"
@@ -2616,7 +2757,12 @@ fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal,
         let result = try { qv2_import_checkout(mut owner, lib, mut program, mut capture, mut decls, mut sites, options, mut prof)? } catch {
             fault => {
                 let _ = blood.drive_core.finish_span(mut prof, full_span)
-                fail HostRefusal { text: qv2_import_text(enrich_migration_hints(disk, move fault), capture.delta, .Compact, inv.errors, fold_loads) }
+                let hinted = enrich_unstaged_member_hints(
+                    enrich_migration_hints(disk, move fault), unstaged_members.view_of(),
+                )
+                fail HostRefusal {
+                    text: qv2_import_text(hinted, capture.delta, .Compact, inv.errors, fold_loads),
+                }
             }
         }
         let _ = blood.drive_core.finish_span(mut prof, full_span)
@@ -2641,7 +2787,7 @@ fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal,
     // Seed a cold generation-0 staged head, or advance an existing staged-only head (never a
     // `BranchGreen`-sealed or unmarked accepted head) after an eligible `checkout_edit` fallback
     // so repeat `blood test` runs stop repeating `FallbackFullStage`, matching scoped `check`.
-    if std.mem.replace(mut stage_cold_target, .None) is .Some(target0) && can_stage &&
+    if std.mem.replace(mut opts.stage_cold_target, .None) is .Some(target0) && can_stage &&
         (was_cold || fallback_staged) && projection is .Complete && sites.reuse is .None &&
         policy.store_cap() is .Some(scap) && policy.write_cap() is .Some(wcap) {
         if
@@ -2663,7 +2809,7 @@ fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal,
                         StagedPublishInput {
                             branch: inv.branch, root, checkout: staged_ix,
                             catalog: StagedCatalogInput {
-                                db: inv.db, pin, request: q, sites, program,
+                                db: inv.db, head, pin, request: q, sites, program,
                                 digests: capture.digests, changed, lib, stat_key: key, stats,
                             },
                             on_miss: .SaveDirty,

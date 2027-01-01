@@ -441,6 +441,11 @@ case $cmd in
         printf '# stub api diff\n' > "$out" || exit 1
         printf 'old=%s,%s new=%s,%s\n' "$old1" "$old2" "$new1" "$new2" >> "$out"
         ;;
+    ci)
+        if [ "${1:-}" = api-diff ]; then
+            exit "${STUB_BDEV_API_DIFF_RC:-0}"
+        fi
+        exit 0 ;;
     *)
         exit 0 ;;
 esac
@@ -1180,6 +1185,33 @@ r_prev_diff_fail=$(new_root prev-diff-fail)
 run_bad "--stage fails when release-diff comparison fails" env STUB_BDEV_DIFF_FAIL=1 sh "$stage" --stage --root "$r_prev_diff_fail" --version 9.8.7 --bdev "$bdev" --share-out "$work/prev-diff-fail-share" --readme-out "$work/prev-diff-fail/README.md" --prev-dir "$prev_sigs"
 assert_ok "release-diff failure names release-diff failed" grep -q 'release-diff failed' "$last_err"
 
+# Release-wide `bdev ci api-diff` double-check (dry-run vs pending upgrade vs --require-upgrade).
+assert_ok "dry-run sigs mode calls ci api-diff without --strict" awk '/^CALL \[ci\] \[api-diff\]/ { n++; if ($0 ~ /\[--strict\]/) bad = 1 } END { exit (bad || n != 1) ? 1 : 0 }' "$log_prev_sigs"
+run_bad "dry-run sigs mode fails closed when ci api-diff exits 2" env STUB_BDEV_API_DIFF_RC=2 sh "$stage" --stage --root "$r_prev_sigs" --version 9.8.7 --bdev "$bdev" --share-out "$work/prev-ad-err-share" --readme-out "$work/prev-ad-err/README.md" --prev-dir "$prev_sigs"
+assert_ok "dry-run ci api-diff error names api-diff check failed" grep -q 'api-diff check failed for v9.8.7' "$last_err"
+
+r_prev_req=$(new_root prev-req)
+mkdir -p "$r_prev_req/releases/pending" "$r_prev_req/releases/migrations" || exit 2
+printf '# Upgrading to 9.8.7\n' > "$r_prev_req/releases/pending/v9.8.7.upgrade.md" || exit 2
+printf '# Blood 9.8.7\n' > "$r_prev_req/releases/pending/v9.8.7.md" || exit 2
+log_prev_req_nomig=$work/prev-req-nomig.log
+: > "$log_prev_req_nomig"
+run_ok "--require-upgrade + prev-dir passes without to-9.8.7.blood when api-diff exits 0" env STUB_BDEV_LOG="$log_prev_req_nomig" sh "$stage" --stage --root "$r_prev_req" --version 9.8.7 --bdev "$bdev" --share-out "$work/prev-req-nomig-share" --readme-out "$work/prev-req-nomig/README.md" --prev-dir "$prev_sigs" --require-upgrade
+assert_ok "--require-upgrade without to-9.8.7.blood passes empty --migration, --upgrade, and --strict" awk '/^CALL \[ci\] \[api-diff\]/ && /\[--migration\]/ && /empty-migration\.blood\]/ && /\[--upgrade\]/ && /\[--strict\]/ { n++ } END { exit (n == 1) ? 0 : 1 }' "$log_prev_req_nomig"
+run_bad "--require-upgrade without to-9.8.7.blood fails when api-diff exits 1" env STUB_BDEV_API_DIFF_RC=1 sh "$stage" --stage --root "$r_prev_req" --version 9.8.7 --bdev "$bdev" --share-out "$work/prev-req-nomig-fail-share" --readme-out "$work/prev-req-nomig-fail/README.md" --prev-dir "$prev_sigs" --require-upgrade
+assert_ok "strict api-diff failure names strict coverage check" grep -q 'api-diff strict coverage check failed for v9.8.7' "$last_err"
+
+printf 'Migration { to: "9.8.7", rules: [] }\n' > "$r_prev_req/releases/migrations/to-9.8.7.blood" || exit 2
+log_prev_req_mig=$work/prev-req-mig.log
+: > "$log_prev_req_mig"
+run_ok "--require-upgrade + prev-dir checks staged to-9.8.7.blood and UPGRADE.md" env STUB_BDEV_LOG="$log_prev_req_mig" sh "$stage" --stage --root "$r_prev_req" --version 9.8.7 --bdev "$bdev" --share-out "$work/prev-req-mig-share" --readme-out "$work/prev-req-mig/README.md" --prev-dir "$prev_sigs" --require-upgrade
+assert_ok "--require-upgrade passes staged to-9.8.7.blood, UPGRADE.md, and --strict" grep -qF "[$work/prev-req-mig-share/migrations/to-9.8.7.blood] [--upgrade] [$work/prev-req-mig-share/migrations/UPGRADE.md] [--strict]" "$log_prev_req_mig"
+log_prev_pend=$work/prev-pend.log
+: > "$log_prev_pend"
+run_bad "dry-run with pending upgrade.md enforces --strict when api-diff exits 1" env STUB_BDEV_LOG="$log_prev_pend" STUB_BDEV_API_DIFF_RC=1 sh "$stage" --stage --root "$r_prev_req" --version 9.8.7 --bdev "$bdev" --share-out "$work/prev-pend-fail-share" --readme-out "$work/prev-pend-fail/README.md" --prev-dir "$prev_sigs"
+assert_ok "dry-run with pending upgrade.md passes --strict and reports strict failure" grep -q 'api-diff strict coverage check failed for v9.8.7' "$last_err"
+assert_ok "dry-run with pending upgrade.md logs --strict" awk '/^CALL \[ci\] \[api-diff\]/ && /\[--strict\]/ { n++ } END { exit (n == 1) ? 0 : 1 }' "$log_prev_pend"
+
 prev_src_excl=$work/prev-src-excl
 mkdir -p "$prev_src_excl/src/std" "$prev_src_excl/src/pkg" || exit 2
 printf 'old std\n' > "$prev_src_excl/src/std/a.blood" || exit 2
@@ -1238,6 +1270,7 @@ log_prev_none=$work/prev-none.log
 run_ok "--stage --prev-dir works in none mode" env STUB_BDEV_LOG="$log_prev_none" sh "$stage" --stage --root "$r_prev_none" --version 9.8.7 --bdev "$bdev" --share-out "$share_prev_none" --readme-out "$work/prev-none/README.md" --prev-dir "$prev_none"
 assert_ok "none mode writes the initial-release api diff" cmp -s "$share_prev_none/migrations/api-diff.txt" "$work/want-initial-diff.txt"
 assert_ok "none mode calls no release-diff comparison" awk '/^CALL \[release-diff\] \[--old\]/ { n++ } END { exit (n == 0) ? 0 : 1 }' "$log_prev_none"
+assert_ok "none mode calls no ci api-diff check" awk '/^CALL \[ci\] \[api-diff\]/ { n++ } END { exit (n == 0) ? 0 : 1 }' "$log_prev_none"
 
 prev_empty=$work/prev-empty
 mkdir -p "$prev_empty" || exit 2
@@ -3093,6 +3126,123 @@ EOF_GH
         GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REPOSITORY=anomalyco/blood EVENT_REPO_PRIVATE=false \
         STUB_RELEASES_JSON='{"message":"API rate limit exceeded"}'
     assert_ok "malformed releases payload reports parse failure" grep -q 'Could not parse releases response for anomalyco/blood' "$last_err"
+
+    # Release manifest, staging, push, and seed directory validation.
+    rv_dir=$work/rel-val
+    rv_rel=$root/.github/release
+    mkdir -p "$rv_dir/bin" "$rv_dir/out" "$rv_dir/seed-real" "$rv_dir/home" "$rv_dir/cwd" "$rv_dir/bad-rel" || exit 2
+    rv_sha2=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+    for rv_cmd in git curl gh; do
+        printf '#!/bin/sh\n: > "%s/%s.called"\nexit 99\n' "$rv_dir" "$rv_cmd" > "$rv_dir/bin/$rv_cmd" || exit 2
+        chmod +x "$rv_dir/bin/$rv_cmd" || exit 2
+    done
+    rv_path=$rv_dir/bin:$PATH
+
+    jq -n --arg s "$p_sha" '{
+        release: {
+            version: "1.2.3",
+            targets: {
+                "linux-x64": {url: "/release/bgrep/files/bgrep-1.2.3-linux-x64.tar.gz", sha256: $s},
+                "linux-arm64": {url: "/release/bgrep/files/bgrep-1.2.3-linux-arm64.tar.gz", sha256: $s},
+                "macos-arm64": {url: "/release/bgrep/files/bgrep-1.2.3-macos-arm64.tar.gz", sha256: $s}
+            }
+        }
+    }' > "$rv_dir/good.json" || exit 2
+    run_ok "stage-aur renders valid manifest" \
+        env PATH="$rv_path" bash "$rv_rel/stage-aur.sh" --render-only --manifest "$rv_dir/good.json" bgrep 1.2.3 "$rv_dir/out/aur"
+    run_ok "stage-homebrew renders valid manifest" \
+        env PATH="$rv_path" bash "$rv_rel/stage-homebrew.sh" --manifest "$rv_dir/good.json" bgrep 1.2.3 "$rv_dir/out/brew"
+    run_ok "stage-aur renders tool with depends array" \
+        env PATH="$rv_path" bash "$rv_rel/stage-aur.sh" --render-only --manifest "$rv_dir/good.json" blood-tools 1.2.3 "$rv_dir/out/aur-deps"
+    run_ok "stage-homebrew renders tool with depends array" \
+        env PATH="$rv_path" bash "$rv_rel/stage-homebrew.sh" --manifest "$rv_dir/good.json" blood-tools 1.2.3 "$rv_dir/out/brew-deps"
+
+    jq '.release.targets["linux-arm64"].url = "/a b"' "$rv_dir/good.json" > "$rv_dir/bad-url.json" || exit 2
+    jq '.release.targets["linux-x64"].sha256 = "not-a-sha256"' "$rv_dir/good.json" > "$rv_dir/bad-sha.json" || exit 2
+    { cat "$rv_dir/good.json"; printf '{}\n'; } > "$rv_dir/multi.json" || exit 2
+    jq '.release.version = "1.2\u0000.3"' "$rv_dir/good.json" > "$rv_dir/nul-ver.json" || exit 2
+    jq '.release.targets["linux-x64"].url = "/a\u0000b"' "$rv_dir/good.json" > "$rv_dir/nul-url.json" || exit 2
+    jq '.release.targets["linux-x64"].sha256 = "000000000000000000000000000000000000000000000000000000000000000\u00000"' "$rv_dir/good.json" > "$rv_dir/nul-sha.json" || exit 2
+    jq '.release.targets["linux-arm64"] = "bad"' "$rv_dir/good.json" > "$rv_dir/bad-target.json" || exit 2
+    for rv_case in bad-url bad-sha multi nul-ver nul-url nul-sha bad-target; do
+        run_bad "stage-aur rejects $rv_case manifest" \
+            env PATH="$rv_path" bash "$rv_rel/stage-aur.sh" --render-only --manifest "$rv_dir/$rv_case.json" bgrep 1.2.3 "$rv_dir/out/aur-$rv_case"
+        run_bad "stage-homebrew rejects $rv_case manifest" \
+            env PATH="$rv_path" bash "$rv_rel/stage-homebrew.sh" --manifest "$rv_dir/$rv_case.json" bgrep 1.2.3 "$rv_dir/out/brew-$rv_case"
+    done
+    run_bad "stage-aur rejects empty --manifest without fetching" \
+        env PATH="$rv_path" bash "$rv_rel/stage-aur.sh" --render-only --manifest "" bgrep 1.2.3 "$rv_dir/out/aur-empty"
+    run_bad "stage-homebrew rejects empty --manifest without fetching" \
+        env PATH="$rv_path" bash "$rv_rel/stage-homebrew.sh" --manifest "" bgrep 1.2.3 "$rv_dir/out/brew-empty"
+    assert_false "stage-aur/stage-homebrew made no curl call" test -e "$rv_dir/curl.called"
+
+    # Non-ASCII characters must not match ASCII ranges under UTF-8 locales (LC_ALL unset).
+    rv_utf8=$(locale -a 2>/dev/null | grep -iE '^en_US\.utf-?8$' | head -n 1 || true)
+    if [ -n "$rv_utf8" ]; then
+        run_ok "lib.sh validators and publish.sh reject non-ASCII under $rv_utf8" \
+            env -u LC_ALL -u LC_COLLATE -u LC_CTYPE LANG="$rv_utf8" bash -c '
+                . "$1/lib.sh"
+                e=$'\''\xc3\xa9'\''
+                half=$'\''\xc2\xbd'\''
+                if is_sha256 "000000000000000000000000000000000000000000000000000000000000000${e}"; then exit 1; fi
+                if is_git_sha "000000000000000000000000000000000000000${e}"; then exit 1; fi
+                if is_semver "1.${half}.0"; then exit 1; fi
+                if is_channel "d${e}v"; then exit 1; fi
+                is_channel "stable"
+                err=$(bash "$1/publish.sh" bgrep 1.2.3 "d${e}v" "$2" 2>&1) && exit 1
+                case "$err" in *"Invalid channel"*) ;; *) exit 1 ;; esac
+            ' _ "$rv_rel" "$rv_dir"
+    else
+        printf 'skip  release validator UTF-8 locale check (en_US.UTF-8 not installed)\n'
+    fi
+
+    # Invalid tools.json depends must fail closed instead of being dropped.
+    cp "$rv_rel/lib.sh" "$rv_rel/stage-aur.sh" "$rv_rel/stage-homebrew.sh" "$rv_dir/bad-rel/" || exit 2
+    for rv_dep in '"bgrep"' '[""]' '["bawk\nbfd"]' '["bawk\u0000bfd"]'; do
+        jq -n --argjson d "$rv_dep" '{bgrep: {summary: "s", homepage: "https://example.invalid", depends: $d}}' > "$rv_dir/bad-rel/tools.json" || exit 2
+        run_bad "stage-aur rejects invalid depends $rv_dep" \
+            env PATH="$rv_path" bash "$rv_dir/bad-rel/stage-aur.sh" --render-only --manifest "$rv_dir/good.json" bgrep 1.2.3 "$rv_dir/out/aur-dep"
+        run_bad "stage-homebrew rejects invalid depends $rv_dep" \
+            env PATH="$rv_path" bash "$rv_dir/bad-rel/stage-homebrew.sh" --manifest "$rv_dir/good.json" bgrep 1.2.3 "$rv_dir/out/brew-dep"
+    done
+
+    # push-aur.sh and push-homebrew.sh reject digest mismatch and symlinks before git clone.
+    rv_pkg_sha=$(bash -c '. "$1" && sha256_of "$2"' _ "$rel_lib" "$rv_dir/out/aur/PKGBUILD") || exit 2
+    rv_src_sha=$(bash -c '. "$1" && sha256_of "$2"' _ "$rel_lib" "$rv_dir/out/aur/.SRCINFO") || exit 2
+    rv_rb_sha=$(bash -c '. "$1" && sha256_of "$2"' _ "$rel_lib" "$rv_dir/out/brew/bgrep.rb") || exit 2
+    run_bad "push-aur rejects PKGBUILD digest mismatch" \
+        env PATH="$rv_path" AUR_SSH_PRIVATE_KEY=dummy bash "$rv_rel/push-aur.sh" bgrep "$rv_dir/out/aur" 1.2.3 "$rv_sha2" "$rv_src_sha"
+    run_bad "push-aur rejects .SRCINFO digest mismatch" \
+        env PATH="$rv_path" AUR_SSH_PRIVATE_KEY=dummy bash "$rv_rel/push-aur.sh" bgrep "$rv_dir/out/aur" 1.2.3 "$rv_pkg_sha" "$rv_sha2"
+    mkdir -p "$rv_dir/out/aur-sym" "$rv_dir/out/brew-sym" || exit 2
+    ln -s "$rv_dir/out/aur/PKGBUILD" "$rv_dir/out/aur-sym/PKGBUILD" || exit 2
+    cp "$rv_dir/out/aur/.SRCINFO" "$rv_dir/out/aur-sym/.SRCINFO" || exit 2
+    ln -s "$rv_dir/out/aur" "$rv_dir/out/aur-dir-sym" || exit 2
+    ln -s "$rv_dir/out/brew/bgrep.rb" "$rv_dir/out/brew-sym/bgrep.rb" || exit 2
+    run_bad "push-aur rejects symlinked PKGBUILD" \
+        env PATH="$rv_path" AUR_SSH_PRIVATE_KEY=dummy bash "$rv_rel/push-aur.sh" bgrep "$rv_dir/out/aur-sym" 1.2.3 "$rv_pkg_sha" "$rv_src_sha"
+    run_bad "push-aur rejects symlinked staged dir" \
+        env PATH="$rv_path" AUR_SSH_PRIVATE_KEY=dummy bash "$rv_rel/push-aur.sh" bgrep "$rv_dir/out/aur-dir-sym" 1.2.3 "$rv_pkg_sha" "$rv_src_sha"
+    run_bad "push-homebrew rejects formula digest mismatch" \
+        env PATH="$rv_path" HOMEBREW_TAP_DEPLOY_KEY=dummy bash "$rv_rel/push-homebrew.sh" bgrep "$rv_dir/out/brew/bgrep.rb" 1.2.3 "$rv_sha2"
+    run_bad "push-homebrew rejects symlinked formula" \
+        env PATH="$rv_path" HOMEBREW_TAP_DEPLOY_KEY=dummy bash "$rv_rel/push-homebrew.sh" bgrep "$rv_dir/out/brew-sym/bgrep.rb" 1.2.3 "$rv_rb_sha"
+    assert_false "push scripts exited before invoking git" test -e "$rv_dir/git.called"
+
+    # seed.sh rejects symlinked BLOOD_SEED_DIR (including trailing /.) and '..' leaf, and ignores relative XDG_CACHE_HOME.
+    ln -s "$rv_dir/seed-real" "$rv_dir/seed-link" || exit 2
+    run_bad "seed.sh rejects symlinked BLOOD_SEED_DIR" \
+        env PATH="$rv_path" BLOOD_SEED_DIR="$rv_dir/seed-link" bash "$rv_rel/seed.sh" linux-x86_64
+    run_bad "seed.sh rejects symlinked BLOOD_SEED_DIR with trailing /." \
+        env PATH="$rv_path" BLOOD_SEED_DIR="$rv_dir/seed-link/." bash "$rv_rel/seed.sh" linux-x86_64
+    run_bad "seed.sh rejects BLOOD_SEED_DIR ending in .." \
+        env PATH="$rv_path" BLOOD_SEED_DIR="$rv_dir/seed-real/.." bash "$rv_rel/seed.sh" linux-x86_64
+    assert_false "seed.sh rejected invalid dirs before invoking curl" test -e "$rv_dir/curl.called"
+    run_bad "seed.sh with relative XDG_CACHE_HOME stops at stub curl" \
+        sh -c 'cd "$1" && env -u BLOOD_SEED_DIR -u RUNNER_TEMP -u GH_TOKEN -u GITHUB_TOKEN PATH="$2" XDG_CACHE_HOME=relcache HOME="$3" bash "$4/seed.sh" linux-x86_64' \
+        _ "$rv_dir/cwd" "$rv_path" "$rv_dir/home" "$rv_rel"
+    assert_false "seed.sh ignored relative XDG_CACHE_HOME" test -e "$rv_dir/cwd/relcache"
+    assert_ok "seed.sh fell back to HOME/.cache/blood/seed" test -d "$rv_dir/home/.cache/blood/seed"
 else
     printf 'skip  release metadata parity and compiler-plan checks (jq not installed)\n'
 fi

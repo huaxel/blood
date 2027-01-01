@@ -334,6 +334,7 @@ pub enum LayoutQuery { Size, Align, FieldOffset { @compiler.BirIds(role: "plain"
 pub enum LaneOpKind {
     Load, LoadSlice, Store, Movemask, Select, Swizzle, Alignr, Fma, SatAdd, SatSub, ReduceAdd, PopCount, StoreSlice,
     UDot, SDot, Madd, WidenU8, WidenI8, UsDot, Compress, FromBitmask, Bitcast,
+    MulQ15, WrappingMulQ15, MulQ15Add, MulQ15Sub, SatUsMadd,
     WmmaF16F32, WmmaI8I32, WmmaBf16F32,
 }
 
@@ -347,6 +348,8 @@ pub fn LaneOpKind.stores_place(k: LaneOpKind) -> bool {
         | LaneOpKind.Alignr | LaneOpKind.Fma | LaneOpKind.SatAdd | LaneOpKind.SatSub | LaneOpKind.ReduceAdd
         | LaneOpKind.PopCount | LaneOpKind.UDot | LaneOpKind.SDot | LaneOpKind.Madd | LaneOpKind.WidenU8
         | LaneOpKind.WidenI8 | LaneOpKind.UsDot | LaneOpKind.Compress | LaneOpKind.FromBitmask | LaneOpKind.Bitcast
+        | LaneOpKind.MulQ15 | LaneOpKind.WrappingMulQ15 | LaneOpKind.MulQ15Add
+        | LaneOpKind.MulQ15Sub | LaneOpKind.SatUsMadd
         | LaneOpKind.WmmaF16F32 | LaneOpKind.WmmaI8I32 | LaneOpKind.WmmaBf16F32 => false
     }
 }
@@ -357,8 +360,9 @@ priv fn lane_op_arity(kind: LaneOpKind) -> u64 {
     match kind {
         .Movemask | .ReduceAdd | .PopCount | .WidenU8 | .WidenI8 | .FromBitmask | .Bitcast => 1
         .Load | .LoadSlice | .Store | .StoreSlice | .Swizzle | .SatAdd | .SatSub | .Madd
-        | .Compress => 2
-        .Select | .Alignr | .Fma | .UDot | .SDot | .UsDot | .WmmaF16F32 | .WmmaI8I32 | .WmmaBf16F32 => 3
+        | .Compress | .MulQ15 | .WrappingMulQ15 | .SatUsMadd => 2
+        .Select | .Alignr | .Fma | .UDot | .SDot | .UsDot | .MulQ15Add | .MulQ15Sub
+        | .WmmaF16F32 | .WmmaI8I32 | .WmmaBf16F32 => 3
     }
 }
 

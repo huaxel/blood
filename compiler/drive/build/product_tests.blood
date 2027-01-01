@@ -1923,9 +1923,10 @@ test "unit_source_memo answers each definition once, remembers an absent source,
     assert some_memo == some_fresh
     let none_memo = build_product_src_digest(mut memo, sites, gone, request)
     let none_fresh = build_product_src_digest(mut fresh, bare, gone, request)
-    assert none_memo == none_fresh && none_memo == blood_core.digest("b2.drive.artifact-src-none.v1", b"")
+    assert none_memo == none_fresh && none_memo == blood.query.as_digest(blood.unit_source_none_digest())
     assert some_memo != none_memo
-    assert some_memo == blood_core.digest("b2.drive.artifact-src-some.v1", blood_core.packed(direct))
+    let ref_hasher = blood.emit.UnitSourceHasher.new()
+    assert some_memo == blood.query.as_digest(ref_hasher.digest(direct))
 }
 
 test "build_product_key isolates sanitizers and qv2_native declines sanitized --dev builds" {
@@ -3501,105 +3502,6 @@ test "build_product_key isolates --strip-blame from plain and --symbols builds a
     }
 }
 
-test "build_product_scan_closed_unit matches unsplit units and flags missing or malformed entries" {
-    let keep_id = blood_core.DefId { hi: 11u64, lo: 22u64 }
-    let in_graph_id = blood_core.DefId { hi: 33u64, lo: 44u64 }
-    let quote_id = blood_core.DefId { hi: 55u64, lo: 66u64 }
-    let graph_nodes = Set.new<blood.query.CloseNode>()
-    let _ = graph_nodes.insert(.Member { def: blood.ingest.Lineage { hi: 33u64, lo: 44u64 } })
-
-    let memo = blood.Hash { a: 1u64, b: 2u64, c: 3u64, d: 4u64 }
-    let other_memo = blood.Hash { a: 9u64, b: 2u64, c: 3u64, d: 4u64 }
-    let uid = blood.link.unit_id_content(memo)
-    let sym_keep_id = blood_core.DefId { hi: 77u64, lo: 88u64 }
-    let skip_id = blood_core.DefId { hi: 99u64, lo: 111u64 }
-    let bad_uid = blood.link.unit_id_content(other_memo)
-    let extra_uid = blood.link.unit_id_content(blood.Hash { a: 5u64, b: 5u64, c: 5u64, d: 5u64 })
-    let wrong_uid = blood.link.unit_id_content(blood.Hash { a: 6u64, b: 6u64, c: 6u64, d: 6u64 })
-    let absent_uid = blood.link.unit_id_content(blood.Hash { a: 7u64, b: 7u64, c: 7u64, d: 7u64 })
-    let oob_uid = blood.link.unit_id_content(blood.Hash { a: 8u64, b: 8u64, c: 8u64, d: 8u64 })
-    let sym_uid = blood.link.UnitId.Symbol { sym: compiler.SymbolHash { a: 5u64, b: 6u64, c: 7u64, d: 8u64 } }
-    let pinned_hash = blood.Hash { a: 100u64, b: 200u64, c: 300u64, d: 1u64 }
-
-    let good_refs: Vec<Option<blood.Hash>> = [
-        .None,
-        .Some(pinned_hash),
-        .Some(blood.slot_lineage_handle(quote_id.hi, quote_id.lo)),
-        .Some(blood.slot_lineage_handle(in_graph_id.hi, in_graph_id.lo)),
-        .Some(blood.slot_lineage_handle(keep_id.hi, keep_id.lo)),
-    ]
-    let good_urefs: Vec<blood.UnitRef> = [
-        .Here,
-        .Here,
-        .QuoteDef { slot: 0u16 },
-        .Member { index: 0u32, type_args: [], evidence: [] },
-        .Member { index: 1u32, type_args: [], evidence: [] },
-    ]
-    let good_unit = blood.query.FinalUnit {
-        id: uid,
-        content: memo,
-        unit: blood.link.LinkUnit {
-            id: memo,
-            unit: blood.Unit { hash: memo, strings: [], types: [], refs: good_urefs, body: [], type_args: [] },
-            refs: good_refs,
-        },
-    }
-    let bad_unit = blood.query.FinalUnit {
-        id: bad_uid,
-        content: other_memo,
-        unit: blood.link.LinkUnit {
-            id: other_memo,
-            unit: blood.Unit { hash: other_memo, strings: [], types: [], refs: [.Here], body: [], type_args: [] },
-            refs: [],
-        },
-    }
-    let extra_refs_unit = blood.query.FinalUnit {
-        id: extra_uid,
-        content: other_memo,
-        unit: blood.link.LinkUnit {
-            id: other_memo,
-            unit: blood.Unit { hash: other_memo, strings: [], types: [], refs: [], body: [], type_args: [] },
-            refs: [.Some(blood.slot_lineage_handle(skip_id.hi, skip_id.lo))],
-        },
-    }
-    let sym_unit = blood.query.FinalUnit {
-        id: sym_uid,
-        content: memo,
-        unit: blood.link.LinkUnit {
-            id: memo,
-            unit: blood.Unit { hash: memo, strings: [], types: [], refs: [.Here], body: [], type_args: [] },
-            refs: [.Some(blood.slot_lineage_handle(sym_keep_id.hi, sym_keep_id.lo))],
-        },
-    }
-    let units: Vec<blood.query.FinalUnit> = [good_unit, bad_unit, extra_refs_unit, sym_unit]
-    let by_id = Map.new<blood.link.UnitId, u64>()
-    by_id.insert(uid, 0u64)
-    by_id.insert(wrong_uid, 0u64)
-    by_id.insert(bad_uid, 1u64)
-    by_id.insert(extra_uid, 2u64)
-    by_id.insert(sym_uid, 3u64)
-    by_id.insert(oob_uid, 99u64)
-
-    let out = Set.new<blood_core.DefId>()
-    assert build_product_scan_closed_unit(by_id, units.view_of(), uid, memo, graph_nodes, mut out) is .Matched
-    assert out.len() == 1u64 && out.contains(keep_id)
-    assert build_product_scan_closed_unit(by_id, units.view_of(), sym_uid, memo, graph_nodes, mut out) is .Matched
-    assert out.len() == 2u64 && out.contains(sym_keep_id)
-
-    // Split twin (`content != memo`), wrong `id` (even when `content == memo`), absent entry, and out-of-bounds index trigger fallback without mutating `out`.
-    let scratch = Set.new<blood_core.DefId>()
-    assert build_product_scan_closed_unit(by_id, units.view_of(), uid, other_memo, graph_nodes, mut scratch) is .Missing
-    assert build_product_scan_closed_unit(by_id, units.view_of(), wrong_uid, memo, graph_nodes, mut scratch) is .Missing
-    assert build_product_scan_closed_unit(by_id, units.view_of(), absent_uid, memo, graph_nodes, mut scratch) is .Missing
-    assert build_product_scan_closed_unit(by_id, units.view_of(), oob_uid, memo, graph_nodes, mut scratch) is .Missing
-    assert scratch.len() == 0u64
-
-    // Length mismatch between `refs` and `unit.refs` (either shorter or longer) fails closed without mutating `out`.
-    assert build_product_scan_closed_unit(by_id, units.view_of(), bad_uid, other_memo, graph_nodes, mut scratch) is .Malformed
-    assert build_product_scan_closed_unit(by_id, units.view_of(), extra_uid, other_memo, graph_nodes, mut scratch) is .Malformed
-    assert scratch.len() == 0u64
-}
-
 test "legacy v11 receipt with artifact-effective.v2 and artifact-link.v1 misses second-chance and refreshes to v3" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
         if blood.drive_core.host_target().is_windows() { return }
@@ -3914,9 +3816,8 @@ priv fn bp_sample_dev_row(id: blood.link.UnitId, lo: u64, move nm: blood_core.De
 }
 
 test "build_product_closure helpers stream effective digests, skip memo clones, and pre-size safely" {
-    let none_ref = blood_core.digest(ARTIFACT_SRC_NONE_DOMAIN, b"")
-    let src_buf: Vec<u8> = Vec.with_capacity_u8(512u64)
-    let src_hasher = std.hash.Blake3.derive_key_from_cv(ARTIFACT_SRC_SOME_CV)
+    let none_ref = blood.query.as_digest(blood.unit_source_none_digest())
+    let src_hasher = blood.emit.UnitSourceHasher.new()
     let request = blood.emit.SourceRequest.Traps
 
     // Strings exceed 23 bytes (past inline SSO) and `expr_locs` is non-empty so an accidental
@@ -3934,7 +3835,7 @@ test "build_product_closure helpers stream effective digests, skip memo clones, 
             expr_locs: [compiler.SourceLineCol { line: (i + 1u64).to_u32(), col: 7u32 }]
             dir: "packages/workspace_sample_package/src/subdir_${i}"
         }
-        expected.push(blood_core.digest(ARTIFACT_SRC_SOME_DOMAIN, blood_core.packed(src)))
+        expected.push(blood.query.as_digest(src_hasher.digest(src)))
         sites.sources.insert(name.clone(), move src)
         names.push(move name)
     }
@@ -3962,10 +3863,10 @@ test "build_product_closure helpers stream effective digests, skip memo clones, 
     // Empty `sources` with `sources_complete = false` (second-chance path): reads `sites` with zero allocs.
     let a0 = std.perf.heap_allocs()
     for i in 0u64..n {
-        let d = build_product_src_digest_for_row(empty_sources, false, sites, uids[i], names[i], bare_spec, request, request, mut src_cache, mut src_buf, mut src_hasher, none_ref)
+        let d = build_product_src_digest_for_row(empty_sources, false, sites, uids[i], names[i], bare_spec, request, request, mut src_cache, mut src_hasher, none_ref)
         assert d == expected[i]
     }
-    assert build_product_src_digest_for_row(empty_sources, false, sites, missing_uid, missing, bare_spec, request, request, mut src_cache, mut src_buf, mut src_hasher, none_ref) == none_ref
+    assert build_product_src_digest_for_row(empty_sources, false, sites, missing_uid, missing, bare_spec, request, request, mut src_cache, mut src_hasher, none_ref) == none_ref
     let a_sites = std.perf.heap_allocs() - a0
     assert src_cache.len() == 0u64
     if std.perf.steps() == 0u64 { assert a_sites == 0u64 }
@@ -3975,9 +3876,9 @@ test "build_product_closure helpers stream effective digests, skip memo clones, 
     // and performs zero heap allocations on warm scratch.
     let a1 = std.perf.heap_allocs()
     for i in 0u64..n {
-        assert build_product_src_digest_for_row(sources, true, bare_sites, uids[i], names[i], bare_spec, request, request, mut src_cache, mut src_buf, mut src_hasher, none_ref) == expected[i]
+        assert build_product_src_digest_for_row(sources, true, bare_sites, uids[i], names[i], bare_spec, request, request, mut src_cache, mut src_hasher, none_ref) == expected[i]
     }
-    assert build_product_src_digest_for_row(sources, true, sites, missing_uid, names[0], bare_spec, request, request, mut src_cache, mut src_buf, mut src_hasher, none_ref) == none_ref
+    assert build_product_src_digest_for_row(sources, true, sites, missing_uid, names[0], bare_spec, request, request, mut src_cache, mut src_hasher, none_ref) == none_ref
     let a_sources = std.perf.heap_allocs() - a1
     assert src_cache.len() == 0u64
     if std.perf.steps() == 0u64 { assert a_sources == 0u64 }
@@ -3986,24 +3887,24 @@ test "build_product_closure helpers stream effective digests, skip memo clones, 
     // present, falls back to `sites` when absent from `sources`, and returns `none_ref` when absent from both.
     let partial_sources = Map.new<blood.link.UnitId, compiler.UnitSource>()
     partial_sources.insert(uids[0], query_unit_source(sites, names[0], request) ?? fail std.sys.io(std.sys.IoKind.NotFound, "missing src 0"))
-    assert build_product_src_digest_for_row(partial_sources, false, bare_sites, uids[0], names[0], bare_spec, request, request, mut src_cache, mut src_buf, mut src_hasher, none_ref) == expected[0]
-    assert build_product_src_digest_for_row(partial_sources, false, sites, uids[1], names[1], bare_spec, request, request, mut src_cache, mut src_buf, mut src_hasher, none_ref) == expected[1]
-    assert build_product_src_digest_for_row(partial_sources, false, sites, missing_uid, missing, bare_spec, request, request, mut src_cache, mut src_buf, mut src_hasher, none_ref) == none_ref
+    assert build_product_src_digest_for_row(partial_sources, false, bare_sites, uids[0], names[0], bare_spec, request, request, mut src_cache, mut src_hasher, none_ref) == expected[0]
+    assert build_product_src_digest_for_row(partial_sources, false, sites, uids[1], names[1], bare_spec, request, request, mut src_cache, mut src_hasher, none_ref) == expected[1]
+    assert build_product_src_digest_for_row(partial_sources, false, sites, missing_uid, missing, bare_spec, request, request, mut src_cache, mut src_hasher, none_ref) == none_ref
 
     // Specialized rows populate `src_cache` once per generic definition, and mixed `.None` / `.Some` agree.
     let spec_cache = Map.new<blood_core.DefName, blood_core.ContentDigest>()
     for r in 0u64..20u64 {
         let idx = r % 4u64
         let spec = Option.Some(blood_core.ContentDigest { a: r + 1u64, b: 0u64, c: 0u64, d: 0u64 })
-        assert build_product_src_digest_for_row(sources, true, bare_sites, uids[idx], names[idx], spec, request, request, mut spec_cache, mut src_buf, mut src_hasher, none_ref) == expected[idx]
+        assert build_product_src_digest_for_row(sources, true, bare_sites, uids[idx], names[idx], spec, request, request, mut spec_cache, mut src_hasher, none_ref) == expected[idx]
     }
     assert spec_cache.len() == 4u64
     let mixed_cache = Map.new<blood_core.DefName, blood_core.ContentDigest>()
     let s1 = Option.Some(blood_core.ContentDigest { a: 99u64, b: 0u64, c: 0u64, d: 0u64 })
-    assert build_product_src_digest_for_row(sources, true, bare_sites, uids[0], names[0], bare_spec, request, request, mut mixed_cache, mut src_buf, mut src_hasher, none_ref) == expected[0]
+    assert build_product_src_digest_for_row(sources, true, bare_sites, uids[0], names[0], bare_spec, request, request, mut mixed_cache, mut src_hasher, none_ref) == expected[0]
     assert mixed_cache.len() == 0u64
-    assert build_product_src_digest_for_row(sources, true, bare_sites, uids[0], names[0], s1, request, request, mut mixed_cache, mut src_buf, mut src_hasher, none_ref) == expected[0]
-    assert build_product_src_digest_for_row(empty_sources, true, bare_sites, uids[0], names[0], s1, request, request, mut mixed_cache, mut src_buf, mut src_hasher, none_ref) == expected[0]
+    assert build_product_src_digest_for_row(sources, true, bare_sites, uids[0], names[0], s1, request, request, mut mixed_cache, mut src_hasher, none_ref) == expected[0]
+    assert build_product_src_digest_for_row(empty_sources, true, bare_sites, uids[0], names[0], s1, request, request, mut mixed_cache, mut src_hasher, none_ref) == expected[0]
     assert mixed_cache.len() == 1u64
 
     // `qv2_collect_unit_sources_with`: skips `spec_memo` for unspecialized rows, memoizes specialized rows
@@ -4725,7 +4626,7 @@ priv fn bp_run_sc_probed(
             build_product_second_chance(
                 mut product, mut read.cs, mut disk, inv, root, lib, id, read.request,
                 store_dir, read.roots, V2BuildShape {}, src_req, read.sites, read.program,
-                [], 0u64, mut prefetched,
+                [], 0u64, mut prefetched, .None,
             )
         }
         (got, PpfGate.opens())
